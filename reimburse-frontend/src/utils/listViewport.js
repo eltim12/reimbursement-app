@@ -1,20 +1,15 @@
 /**
- * Reimbursement lists fill the shell and scroll in one place.
- * The page column does not scroll. A table scroller may move horizontally
- * on that same element, and it ends at the last row.
+ * Reimbursement lists sit in normal document flow.
+ * The browser window scrolls the page. A wide table may scroll sideways.
  */
 
-export const listPageClass =
-  "flex h-full max-h-full min-h-0 flex-1 flex-col gap-3 overflow-hidden";
+export const listPageClass = "flex flex-col gap-3";
 
-export const listSectionClass =
-  "flex min-h-0 flex-1 flex-col gap-3 overflow-hidden";
+export const listSectionClass = "flex flex-col gap-3";
 
-export const listScrollClass =
-  "min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-none";
+export const listScrollClass = "space-y-3";
 
-export const listTableScrollClass =
-  "min-h-0 flex-1 overflow-x-auto overflow-y-auto overscroll-y-none";
+export const listTableScrollClass = "overflow-x-auto";
 
 const VERTICAL_SCROLL = new Set([
   "overflow-y-auto",
@@ -28,4 +23,8 @@ export function verticalScrollOwnerCount(classNames) {
       .split(/\s+/)
       .some((token) => VERTICAL_SCROLL.has(token)),
   ).length;
+}
+
+export function scrollListPageToTop() {
+  window.scrollTo({ top: 0 });
 }

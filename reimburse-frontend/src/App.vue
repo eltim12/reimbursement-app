@@ -1,5 +1,5 @@
 <template>
-  <div id="app-root" class="flex h-full min-h-0 flex-col">
+  <div id="app-root">
     <router-view />
     <Toaster />
   </div>

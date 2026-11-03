@@ -37,6 +37,7 @@ import {
   listScrollClass,
   listSectionClass,
   listTableScrollClass,
+  scrollListPageToTop,
 } from "@/utils/listViewport";
 import { paginationItems } from "@/utils/pagination";
 
@@ -92,7 +93,6 @@ const lists = ref([]);
 const total = ref(0);
 const page = ref(1);
 const desktopList = useMinMd();
-const listScroll = ref(null);
 const loadError = ref("");
 const newListName = ref("");
 const nameError = ref("");
@@ -210,7 +210,7 @@ const goToPage = (next) => {
   const pageNumber = Math.min(pageCount.value, Math.max(1, next));
   if (pageNumber === page.value) return;
   page.value = pageNumber;
-  listScroll.value?.scrollTo({ top: 0 });
+  scrollListPageToTop();
   loadLists();
 };
 
@@ -304,7 +304,7 @@ onMounted(async () => {
 <template>
   <AppShell>
     <div :class="listPageClass">
-      <div class="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div class="flex flex-col gap-1">
           <h1 class="text-2xl font-semibold text-neutral-900">
             {{ t("listsTitle") }}
@@ -328,7 +328,7 @@ onMounted(async () => {
       </div>
 
       <div :class="listSectionClass">
-        <div class="shrink-0 rounded-xl border border-neutral-200 bg-white p-4">
+        <div class="rounded-xl border border-neutral-200 bg-white p-4">
           <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
             <p class="text-sm font-medium text-neutral-900">{{ t("searchLists") }}</p>
             <Button
@@ -389,7 +389,7 @@ onMounted(async () => {
         <div
           v-if="loadError && !loading"
           role="alert"
-          class="shrink-0 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
         >
           <p>{{ loadError }}</p>
           <Button
@@ -404,11 +404,7 @@ onMounted(async () => {
         </div>
 
         <!-- Mobile: card list (shadcn Item-style rows) -->
-        <div
-          v-else-if="!desktopList"
-          ref="listScroll"
-          :class="[listScrollClass, 'space-y-3']"
-        >
+        <div v-else-if="!desktopList" :class="listScrollClass">
           <DataSkeleton v-if="loading" variant="cards" :rows="5" />
           <div
             v-else-if="lists.length === 0"
@@ -479,15 +475,15 @@ onMounted(async () => {
         <!-- Desktop: table -->
         <div
           v-else-if="loading && desktopList"
-          class="min-h-0 flex-1 overflow-hidden"
+          class="overflow-hidden"
         >
           <DataSkeleton variant="table" :rows="6" :cols="listTableColspan" />
         </div>
         <Card
           v-else-if="desktopList"
-          class="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
+          class="overflow-hidden p-0"
         >
-          <div ref="listScroll" :class="listTableScrollClass">
+          <div :class="listTableScrollClass">
             <table class="w-full min-w-max text-sm">
               <thead class="border-b border-neutral-200 bg-neutral-50">
                 <tr class="text-left">
@@ -585,7 +581,7 @@ onMounted(async () => {
         </Card>
         <div
           v-if="!loading && !loadError"
-          class="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+          class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
         >
           <p class="text-sm text-neutral-500" role="status">{{ rangeLabel }}</p>
           <Pagination class="mx-0 w-auto justify-end" :label="t('listsPagination')">

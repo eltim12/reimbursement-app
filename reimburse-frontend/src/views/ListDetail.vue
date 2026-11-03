@@ -40,6 +40,7 @@ import {
   listScrollClass,
   listSectionClass,
   listTableScrollClass,
+  scrollListPageToTop,
 } from "@/utils/listViewport";
 import {
   formatCurrency,
@@ -86,7 +87,6 @@ const currencyItems = computed(() => [
 const ENTRY_PAGE_SIZE = 20;
 const entryPage = ref(1);
 const desktopList = useMinMd();
-const entryScroll = ref(null);
 const loading = ref(false);
 const listError = ref("");
 const saving = ref(false);
@@ -142,13 +142,13 @@ const showEntryPage = (next) => {
   const pageNumber = Math.min(entryPageCount.value, Math.max(1, next));
   if (pageNumber === entryPage.value) return;
   entryPage.value = pageNumber;
-  entryScroll.value?.scrollTo({ top: 0 });
+  scrollListPageToTop();
 };
 const showEntryOnPage = (match) => {
   const index = entries.value.findIndex(match);
   if (index < 0) return;
   entryPage.value = Math.floor(index / ENTRY_PAGE_SIZE) + 1;
-  entryScroll.value?.scrollTo({ top: 0 });
+  scrollListPageToTop();
 };
 
 const emptyEntryForm = () => ({
@@ -760,7 +760,7 @@ onMounted(async () => {
 <template>
   <AppShell>
     <div :class="listPageClass">
-      <div class="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div class="space-y-2">
           <button
             type="button"
@@ -814,7 +814,7 @@ onMounted(async () => {
       </div>
 
       <div :class="listSectionClass">
-        <div class="flex shrink-0 items-end justify-between gap-3">
+        <div class="flex items-end justify-between gap-3">
           <h2 class="text-base font-medium text-neutral-900">
             {{ t("entries") }}
           </h2>
@@ -834,7 +834,7 @@ onMounted(async () => {
         <div
           v-if="listError && !loading"
           role="alert"
-          class="shrink-0 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
         >
           <p>{{ listError }}</p>
           <Button
@@ -848,11 +848,7 @@ onMounted(async () => {
           </Button>
         </div>
 
-        <div
-          v-else-if="!desktopList"
-          ref="entryScroll"
-          :class="[listScrollClass, 'space-y-3']"
-        >
+        <div v-else-if="!desktopList" :class="listScrollClass">
           <DataSkeleton v-if="loading" variant="cards" :rows="5" />
           <div
             v-else-if="entries.length === 0"
@@ -932,12 +928,9 @@ onMounted(async () => {
 
         <Card
           v-if="desktopList && (!listError || loading)"
-          class="flex min-h-0 flex-1 flex-col overflow-hidden p-0"
+          class="overflow-hidden p-0"
         >
-          <div
-            ref="entryScroll"
-            :class="listTableScrollClass"
-          >
+          <div :class="listTableScrollClass">
             <table class="w-full min-w-max text-sm">
               <thead class="border-b border-neutral-200 bg-neutral-50">
                 <tr class="text-left">
@@ -1050,7 +1043,7 @@ onMounted(async () => {
         </Card>
         <div
           v-if="!loading && !listError"
-          class="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+          class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
         >
           <p class="text-sm text-neutral-500" role="status">{{ entryRangeLabel }}</p>
           <Pagination class="mx-0 w-auto justify-end" :label="t('entriesPagination')">

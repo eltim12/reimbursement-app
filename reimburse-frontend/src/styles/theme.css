@@ -36,24 +36,20 @@
 }
 
 html {
-  height: 100dvh;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
 body {
   margin: 0;
-  height: 100dvh;
-  overflow: hidden;
+  min-height: 100vh;
   background: #fafafa;
   color: #171717;
   font-family: var(--font-sans);
 }
 
 #app {
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
+  min-height: 100vh;
 }
 
 /* Data tables: keep headers/cells on one line; scroll horizontally on mobile */
