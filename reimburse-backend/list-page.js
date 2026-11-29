@@ -27,7 +27,11 @@ const LIST_SORT_COLUMNS = {
   id: "l.id",
   createdAt: "l.created_at",
   owner: "COALESCE(NULLIF(u.name, ''), u.email, '')",
+  total: "l.total",
+  status: "FIELD(l.status, 'progress', 'done')",
 };
+
+const LIST_STATUSES = new Set(["progress", "done"]);
 
 function listSortClause(sort, dir) {
   const key = Object.prototype.hasOwnProperty.call(LIST_SORT_COLUMNS, sort)
@@ -40,6 +44,11 @@ function listSortClause(sort, dir) {
     dir: direction.toLowerCase(),
     sql: `ORDER BY ${LIST_SORT_COLUMNS[key]} ${direction}${tie}`,
   };
+}
+
+function parseListStatus(value) {
+  const status = String(value ?? "").trim();
+  return LIST_STATUSES.has(status) ? status : null;
 }
 
 function parseOwnerId(value) {
@@ -63,5 +72,6 @@ module.exports = {
   parseListPage,
   listSearchClause,
   listSortClause,
+  parseListStatus,
   parseOwnerId,
 };

@@ -78,6 +78,15 @@ const isReadOnly = computed(() => {
   if (listOwnerId.value == null) return false;
   return Number(listOwnerId.value) !== Number(currentUser.value.id);
 });
+const listStatus = ref("progress");
+const statusSaving = ref(false);
+const isDone = computed(() => listStatus.value === "done");
+const isContentLocked = computed(() => isReadOnly.value || isDone.value);
+const canChangeStatus = computed(() => !isReadOnly.value);
+const statusItems = computed(() => [
+  { value: "progress", label: t("statusProgress") },
+  { value: "done", label: t("statusDone") },
+]);
 
 const currencyItems = computed(() => [
   { label: "IDR", value: "IDR" },
@@ -185,7 +194,7 @@ const clearEntryError = (field) => {
 };
 
 const openEntryModal = () => {
-  if (isReadOnly.value) return;
+  if (isContentLocked.value) return;
   editingEntryId.value = null;
   existingProofUrl.value = null;
   entryForm.value = emptyEntryForm();
@@ -194,7 +203,7 @@ const openEntryModal = () => {
 };
 
 const openEditEntry = (entry) => {
-  if (isReadOnly.value || !entry?.id) return;
+  if (isContentLocked.value || !entry?.id) return;
   editingEntryId.value = entry.id;
   existingProofUrl.value = getProofUrl(entry.Proof);
   const currency = entry.Currency || "IDR";
@@ -390,6 +399,7 @@ const loadList = async (id) => {
       listOwnerId.value = list.userId ?? null;
       listOwnerName.value = list.ownerName || "";
       listOwnerEmail.value = list.ownerEmail || "";
+      listStatus.value = list.status === "done" ? "done" : "progress";
       entries.value = (list.entries || []).sort(
         (a, b) => new Date(a.Date) - new Date(b.Date),
       );
@@ -426,7 +436,7 @@ const resolveSimilarEntry = (continueAdd) => {
 };
 
 const saveEntry = async () => {
-  if (isReadOnly.value) return;
+  if (isContentLocked.value) return;
 
   if (!currentListId.value) {
     showToast(t("pleaseCreateOrLoadList"), "error");
@@ -605,8 +615,22 @@ const deleteEntryDetails = computed(() => {
   };
 });
 
+const updateListStatus = async (value) => {
+  if (!canChangeStatus.value || !currentListId.value || !value || value === listStatus.value) return;
+  statusSaving.value = true;
+  try {
+    const response = await api.updateList(currentListId.value, { status: value });
+    if (!response.success) throw new Error("failed");
+    listStatus.value = value;
+  } catch {
+    showToast(t("failedToUpdateStatus"), "error");
+  } finally {
+    statusSaving.value = false;
+  }
+};
+
 const requestDeleteEntry = (index) => {
-  if (isReadOnly.value) return;
+  if (isContentLocked.value) return;
   pendingDeleteIndex.value = index;
   showDeleteEntryModal.value = true;
 };
@@ -759,7 +783,7 @@ onMounted(async () => {
 
 <template>
   <AppShell>
-    <div :class="listPageClass">
+    <div :class="[listPageClass, isDone ? 'rounded-xl bg-green-50' : '']">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div class="space-y-2">
           <button
@@ -777,6 +801,39 @@ onMounted(async () => {
             <p class="font-mono text-sm text-neutral-500">
               #{{ currentListId || route.params.id }}
             </p>
+          </div>
+          <div class="max-w-xs space-y-2">
+            <Label>{{ t("status") }}</Label>
+            <Select
+              v-if="canChangeStatus"
+              :model-value="listStatus"
+              :items="statusItems"
+              :disabled="statusSaving"
+              @update:model-value="updateListStatus"
+            >
+              <SelectTrigger class="h-11">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem
+                    v-for="item in statusItems"
+                    :key="item.value"
+                    :value="item.value"
+                  >
+                    {{ item.label }}
+                  </SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <p
+              v-else
+              class="inline-flex h-11 items-center rounded-full px-3 text-sm font-medium"
+              :class="isDone ? 'bg-green-700 text-white' : 'bg-neutral-100 text-neutral-700'"
+            >
+              {{ isDone ? t("statusDone") : t("statusProgress") }}
+            </p>
+            <p v-if="isDone" class="text-sm text-green-800">{{ t("listViewOnly") }}</p>
           </div>
         </div>
         <div class="flex w-full flex-col gap-2 sm:w-auto sm:min-w-[280px]">
@@ -803,7 +860,7 @@ onMounted(async () => {
             </Button>
           </div>
           <Button
-            v-if="!isReadOnly"
+            v-if="!isContentLocked"
             class="h-10 w-full"
             @click="openEntryModal"
           >
@@ -896,7 +953,7 @@ onMounted(async () => {
                 </button>
               </div>
               <div
-                v-if="!isReadOnly"
+                v-if="!isContentLocked"
                 class="mt-3 flex items-center justify-end gap-1 border-t border-neutral-100 pt-2"
               >
                 <Button
@@ -953,7 +1010,7 @@ onMounted(async () => {
                     {{ t("tableProof") }}
                   </th>
                   <th
-                    v-if="!isReadOnly"
+                    v-if="!isContentLocked"
                     class="whitespace-nowrap px-4 py-3 text-right font-medium text-neutral-500"
                   >
                     {{ t("tableAction") }}
@@ -962,13 +1019,13 @@ onMounted(async () => {
               </thead>
               <tbody>
                 <tr v-if="loading">
-                  <td :colspan="isReadOnly ? 6 : 7" class="p-0">
-                    <DataSkeleton variant="table" :rows="6" :cols="isReadOnly ? 6 : 7" />
+                  <td :colspan="isContentLocked ? 6 : 7" class="p-0">
+                    <DataSkeleton variant="table" :rows="6" :cols="isContentLocked ? 6 : 7" />
                   </td>
                 </tr>
                 <tr v-else-if="entries.length === 0">
                   <td
-                    :colspan="isReadOnly ? 6 : 7"
+                    :colspan="isContentLocked ? 6 : 7"
                     class="px-4 py-8 text-center text-neutral-500"
                   >
                     {{ t("noEntries") }}
@@ -1008,7 +1065,7 @@ onMounted(async () => {
                     <span v-else class="text-neutral-400">—</span>
                   </td>
                   <td
-                    v-if="!isReadOnly"
+                    v-if="!isContentLocked"
                     class="whitespace-nowrap px-4 py-3 text-right"
                   >
                     <div class="inline-flex gap-1">

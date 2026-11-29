@@ -20,6 +20,7 @@ import PaginationLink from "@/components/ui/pagination/PaginationLink.vue";
 import PaginationNext from "@/components/ui/pagination/PaginationNext.vue";
 import PaginationPrevious from "@/components/ui/pagination/PaginationPrevious.vue";
 import { useMinMd } from "@/composables/useMinMd";
+import Combobox from "@/components/ui/Combobox.vue";
 import Label from "@/components/ui/Label.vue";
 import Select from "@/components/ui/Select.vue";
 import SelectContent from "@/components/ui/SelectContent.vue";
@@ -80,12 +81,20 @@ const canDeleteList = (list) => {
   return Number(list?.userId) === Number(currentUser.value.id);
 };
 const listTableColspan = computed(() => {
-  let cols = 4; // id + name + total + createdAt
+  let cols = 5; // id + name + total + createdAt + status
   if (canViewAllLists.value) cols += 1;
   if (isSuperadmin.value) cols += 1;
-  if (canDeleteLists.value) cols += 1;
+  if (showListActions.value) cols += 1;
   return cols;
 });
+const showListActions = computed(
+  () => canDeleteLists.value || isSuperadmin.value,
+);
+const canUpdateListStatus = (list) => {
+  if (isStakeholder.value) return false;
+  if (isSuperadmin.value || isManagement.value) return true;
+  return Number(list?.userId) === Number(currentUser.value.id);
+};
 
 const PAGE_SIZE = 20;
 const loading = ref(false);
@@ -129,6 +138,11 @@ const hasListFilters = computed(
 const compareLists = (a, b) => {
   const dir = sortDir.value === "asc" ? 1 : -1;
   if (sortKey.value === "id") return (Number(a.id) - Number(b.id)) * dir;
+  if (sortKey.value === "total") return ((Number(a.total) || 0) - (Number(b.total) || 0)) * dir;
+  if (sortKey.value === "status") {
+    const rank = (row) => (row.status === "done" ? 1 : 0);
+    return (rank(a) - rank(b)) * dir;
+  }
   if (sortKey.value === "owner") {
     const av = (a.ownerName || a.ownerEmail || "").toLowerCase();
     const bv = (b.ownerName || b.ownerEmail || "").toLowerCase();
@@ -136,6 +150,13 @@ const compareLists = (a, b) => {
   }
   return String(a.createdAt || "").localeCompare(String(b.createdAt || "")) * dir;
 };
+
+const statusLabel = (status) => t(status === "done" ? "statusDone" : "statusProgress");
+const statusItems = computed(() => [
+  { value: "progress", label: t("statusProgress") },
+  { value: "done", label: t("statusDone") },
+]);
+const statusSavingId = ref(null);
 
 const pageCount = computed(() =>
   Math.max(1, Math.ceil((total.value || 0) / PAGE_SIZE) || 1),
@@ -185,6 +206,7 @@ const loadLists = async () => {
       ownerEmail: list.ownerEmail,
       companyName: list.companyName,
       total: list.total,
+      status: list.status === "done" ? "done" : "progress",
     }));
     const serverTotal = Number(response.total);
     const serverPaged =
@@ -249,7 +271,7 @@ const toggleSort = async (key) => {
     sortDir.value = sortDir.value === "asc" ? "desc" : "asc";
   } else {
     sortKey.value = key;
-    sortDir.value = key === "owner" ? "asc" : "desc";
+    sortDir.value = key === "owner" || key === "status" ? "asc" : "desc";
   }
   page.value = 1;
   await loadLists();
@@ -322,8 +344,24 @@ const openList = (id) => {
   router.push(`/lists/${id}`);
 };
 
+const updateListStatus = async (list, status) => {
+  if (!canUpdateListStatus(list) || !status || list.status === status) return;
+  statusSavingId.value = list.id;
+  try {
+    const response = await api.updateList(list.id, { status });
+    if (!response.success) throw new Error("failed");
+    list.status = status;
+    if (sortKey.value === "status") await loadLists();
+  } catch {
+    showToast(t("failedToUpdateStatus"), "error");
+    await loadLists();
+  } finally {
+    statusSavingId.value = null;
+  }
+};
+
 const requestDeleteList = (list) => {
-  if (!canDeleteList(list)) return;
+  if (!canDeleteList(list) || list.status === "done") return;
   pendingDeleteList.value = list;
   showDeleteModal.value = true;
 };
@@ -435,10 +473,13 @@ onMounted(async () => {
             </div>
             <div v-if="canViewAllLists" class="w-full max-w-md space-y-2">
               <Label>{{ t("filterOwner") }}</Label>
-              <Select
+              <Combobox
                 :model-value="ownerFilter"
                 :items="ownerFilterItems"
                 :placeholder="t('filterAllOwners')"
+                :search-placeholder="t('searchOwner')"
+                :empty-text="t('noOwnerResults')"
+                show-clear
                 @update:model-value="
                   async (v) => {
                     ownerFilter = v ?? '';
@@ -446,22 +487,7 @@ onMounted(async () => {
                     await loadLists();
                   }
                 "
-              >
-                <SelectTrigger class="h-11">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem
-                      v-for="item in ownerFilterItems"
-                      :key="item.value || 'all-owners'"
-                      :value="item.value"
-                    >
-                      {{ item.label }}
-                    </SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+              />
             </div>
             <div class="relative w-full max-w-md">
               <Search
@@ -507,7 +533,8 @@ onMounted(async () => {
             <div
               v-for="list in lists"
               :key="list.id"
-              class="flex w-full items-start gap-3 rounded-xl border border-neutral-200 bg-white p-4 text-left transition-[transform,background-color] duration-150 ease-out active:scale-[0.99] active:bg-neutral-50"
+              class="flex w-full items-start gap-3 rounded-xl border p-4 text-left transition-[transform,background-color] duration-150 ease-out active:scale-[0.99]"
+              :class="list.status === 'done' ? 'border-green-200 bg-green-50 active:bg-green-100' : 'border-neutral-200 bg-white active:bg-neutral-50'"
               role="button"
               tabindex="0"
               @click="openList(list.id)"
@@ -543,14 +570,42 @@ onMounted(async () => {
                 <p class="font-mono text-xs text-neutral-500">
                   {{ formatCreatedAt(list.createdAt) }}
                 </p>
+                <p
+                  class="text-sm font-medium"
+                  :class="list.status === 'done' ? 'text-green-800' : 'text-neutral-600'"
+                >
+                  {{ statusLabel(list.status) }}
+                </p>
               </div>
-              <div class="flex shrink-0 flex-col items-end gap-2">
+              <div class="flex shrink-0 flex-col items-end gap-2" @click.stop>
                 <p class="font-mono text-sm tabular-nums text-neutral-900">
                   {{ formatListTotal(list.total) }}
                 </p>
+                <Select
+                  v-if="canUpdateListStatus(list)"
+                  :model-value="list.status"
+                  :items="statusItems"
+                  :disabled="statusSavingId === list.id"
+                  @update:model-value="(value) => updateListStatus(list, value)"
+                >
+                  <SelectTrigger class="h-9 w-36">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem
+                        v-for="item in statusItems"
+                        :key="item.value"
+                        :value="item.value"
+                      >
+                        {{ item.label }}
+                      </SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
               <div class="flex items-center gap-1">
                 <Button
-                  v-if="canDeleteList(list)"
+                  v-if="canDeleteList(list) && list.status !== 'done'"
                   variant="ghost"
                   size="icon-sm"
                   class="text-red-600 hover:bg-red-50 hover:text-red-700"
@@ -619,8 +674,18 @@ onMounted(async () => {
                       <component :is="sortIcon('owner')" class="h-3.5 w-3.5" />
                     </button>
                   </th>
-                  <th class="whitespace-nowrap px-4 py-3 text-right font-medium text-neutral-500">
-                    {{ t("total") }}
+                  <th
+                    class="whitespace-nowrap px-4 py-3 text-right font-medium text-neutral-500"
+                    :aria-sort="sortAria('total')"
+                  >
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md transition-[transform,color] duration-150 ease-out hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-neutral-400 active:scale-[0.97] motion-reduce:active:scale-100"
+                      @click="toggleSort('total')"
+                    >
+                      {{ t("total") }}
+                      <component :is="sortIcon('total')" class="h-3.5 w-3.5" />
+                    </button>
                   </th>
                   <th
                     class="whitespace-nowrap px-4 py-3 font-medium text-neutral-500"
@@ -636,7 +701,20 @@ onMounted(async () => {
                     </button>
                   </th>
                   <th
-                    v-if="canDeleteLists"
+                    class="whitespace-nowrap px-4 py-3 font-medium text-neutral-500"
+                    :aria-sort="sortAria('status')"
+                  >
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md transition-[transform,color] duration-150 ease-out hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-neutral-400 active:scale-[0.97] motion-reduce:active:scale-100"
+                      @click="toggleSort('status')"
+                    >
+                      {{ t("status") }}
+                      <component :is="sortIcon('status')" class="h-3.5 w-3.5" />
+                    </button>
+                  </th>
+                  <th
+                    v-if="showListActions"
                     class="whitespace-nowrap px-4 py-3 text-right font-medium text-neutral-500"
                   >
                     {{ t("tableAction") }}
@@ -655,7 +733,8 @@ onMounted(async () => {
                 <tr
                   v-for="list in lists"
                   :key="list.id"
-                  class="cursor-pointer border-b border-neutral-100 last:border-0 hover:bg-neutral-50"
+                  class="cursor-pointer border-b last:border-0"
+                  :class="list.status === 'done' ? 'border-green-100 bg-green-50 hover:bg-green-100' : 'border-neutral-100 hover:bg-neutral-50'"
                   @click="openList(list.id)"
                 >
                   <td class="whitespace-nowrap px-4 py-3 font-mono text-neutral-600">
@@ -687,22 +766,55 @@ onMounted(async () => {
                   <td class="whitespace-nowrap px-4 py-3 font-mono text-neutral-600">
                     {{ formatCreatedAt(list.createdAt) }}
                   </td>
-                  <td
-                    v-if="canDeleteLists"
-                    class="whitespace-nowrap px-4 py-3 text-right"
-                  >
-                    <Button
-                      v-if="canDeleteList(list)"
-                      variant="ghost"
-                      size="icon-sm"
-                      class="text-red-600 hover:bg-red-50 hover:text-red-700"
-                      :aria-label="t('deleteList')"
-                      :title="t('deleteList')"
-                      @click.stop="requestDeleteList(list)"
+                  <td class="whitespace-nowrap px-4 py-3">
+                    <span
+                      class="inline-flex h-7 items-center rounded-full px-2.5 text-xs font-medium"
+                      :class="list.status === 'done' ? 'bg-green-700 text-white' : 'bg-neutral-100 text-neutral-700'"
                     >
-                      <Trash2 class="h-4 w-4" aria-hidden="true" />
-                      <span class="sr-only">{{ t("deleteList") }}</span>
-                    </Button>
+                      {{ statusLabel(list.status) }}
+                    </span>
+                  </td>
+                  <td
+                    v-if="showListActions"
+                    class="whitespace-nowrap px-4 py-3"
+                    @click.stop
+                  >
+                    <div class="flex items-center justify-end gap-2">
+                      <Select
+                        v-if="canUpdateListStatus(list)"
+                        :model-value="list.status"
+                        :items="statusItems"
+                        :disabled="statusSavingId === list.id"
+                        @update:model-value="(value) => updateListStatus(list, value)"
+                      >
+                        <SelectTrigger class="h-9 w-40">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            <SelectItem
+                              v-for="item in statusItems"
+                              :key="item.value"
+                              :value="item.value"
+                            >
+                              {{ item.label }}
+                            </SelectItem>
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        v-if="canDeleteList(list) && list.status !== 'done'"
+                        variant="ghost"
+                        size="icon-sm"
+                        class="text-red-600 hover:bg-red-50 hover:text-red-700"
+                        :aria-label="t('deleteList')"
+                        :title="t('deleteList')"
+                        @click.stop="requestDeleteList(list)"
+                      >
+                        <Trash2 class="h-4 w-4" aria-hidden="true" />
+                        <span class="sr-only">{{ t("deleteList") }}</span>
+                      </Button>
+                    </div>
                   </td>
                 </tr>
               </tbody>

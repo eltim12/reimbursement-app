@@ -5,7 +5,13 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs-extra");
 const db = require("./config/database");
-const { parseListPage, listSearchClause, listSortClause, parseOwnerId } = require("./list-page");
+const {
+  parseListPage,
+  listSearchClause,
+  listSortClause,
+  parseListStatus,
+  parseOwnerId,
+} = require("./list-page");
 const {
   compressAndSaveImage,
   deleteImage,
@@ -1422,6 +1428,7 @@ function formatListRow(list) {
   return {
     id: list.id,
     name: list.name,
+    status: list.status === "done" ? "done" : "progress",
     total: parseFloat(list.total),
     userId: list.user_id,
     ownerEmail: list.owner_email || null,
@@ -1453,7 +1460,7 @@ app.get("/api/lists", authenticateToken, requireCompanyUser, async (req, res) =>
       : "";
     const limitParams = [];
 
-    const selectSql = `SELECT l.id, l.name, l.total, l.created_at, l.updated_at, l.user_id,
+    const selectSql = `SELECT l.id, l.name, l.status, l.total, l.created_at, l.updated_at, l.user_id,
               u.email AS owner_email, u.name AS owner_name,
               COALESCE(l.company_id, u.company_id) AS company_id, c.name AS company_name`;
 
@@ -1520,7 +1527,7 @@ app.get("/api/lists/:id", authenticateToken, requireCompanyUser, async (req, res
     let lists;
     if (isSuperadmin(req.user)) {
       [lists] = await db.query(
-        `SELECT l.id, l.name, l.total, l.created_at, l.updated_at, l.user_id,
+        `SELECT l.id, l.name, l.status, l.total, l.created_at, l.updated_at, l.user_id,
                 u.email AS owner_email, u.name AS owner_name,
                 u.company_id AS company_id, c.name AS company_name
          FROM lists l
@@ -1531,7 +1538,7 @@ app.get("/api/lists/:id", authenticateToken, requireCompanyUser, async (req, res
       );
     } else if (canViewAllLists(req.user)) {
       [lists] = await db.query(
-        `SELECT l.id, l.name, l.total, l.created_at, l.updated_at, l.user_id,
+        `SELECT l.id, l.name, l.status, l.total, l.created_at, l.updated_at, l.user_id,
                 u.email AS owner_email, u.name AS owner_name,
                 u.company_id AS company_id, c.name AS company_name
          FROM lists l
@@ -1542,7 +1549,7 @@ app.get("/api/lists/:id", authenticateToken, requireCompanyUser, async (req, res
       );
     } else {
       [lists] = await db.query(
-        `SELECT l.id, l.name, l.total, l.created_at, l.updated_at, l.user_id,
+        `SELECT l.id, l.name, l.status, l.total, l.created_at, l.updated_at, l.user_id,
                 NULL AS owner_email, NULL AS owner_name,
                 NULL AS company_id, NULL AS company_name
          FROM lists l
@@ -1576,6 +1583,7 @@ app.get("/api/lists/:id", authenticateToken, requireCompanyUser, async (req, res
       list: {
         id: list.id,
         name: list.name,
+        status: list.status === "done" ? "done" : "progress",
         total: parseFloat(list.total),
         userId: list.user_id,
         ownerEmail: list.owner_email || null,
@@ -1613,7 +1621,7 @@ app.post("/api/lists", authenticateToken, requireCompanyUser, async (req, res) =
     }
 
     const [result] = await db.query(
-      "INSERT INTO lists (user_id, company_id, name, total) VALUES (?, ?, ?, ?)",
+      "INSERT INTO lists (user_id, company_id, name, total, status) VALUES (?, ?, ?, ?, 'progress')",
       [req.user.id, req.user.company_id ?? null, name.trim(), 0],
     );
 
@@ -1622,6 +1630,7 @@ app.post("/api/lists", authenticateToken, requireCompanyUser, async (req, res) =
       list: {
         id: result.insertId,
         name: name.trim(),
+        status: "progress",
         total: 0,
       },
     });
@@ -1635,7 +1644,7 @@ app.post("/api/lists", authenticateToken, requireCompanyUser, async (req, res) =
 app.put("/api/lists/:id", authenticateToken, requireCompanyUser, async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, entries, total } = req.body;
+    const { name, entries, total, status } = req.body;
 
     if (isListReadOnly(req.user)) {
       return res.status(403).json({
@@ -1658,10 +1667,31 @@ app.put("/api/lists/:id", authenticateToken, requireCompanyUser, async (req, res
     if (lists.length === 0)
       return res.status(404).json({ success: false, error: "List not found" });
 
+    const nextStatus = status !== undefined ? parseListStatus(status) : null;
+    if (status !== undefined && !nextStatus) {
+      return res.status(400).json({ success: false, error: "Invalid status" });
+    }
+    const [statusRows] = await db.query("SELECT status FROM lists WHERE id = ?", [id]);
+    const currentStatus = statusRows[0]?.status === "done" ? "done" : "progress";
+    const contentChange = name !== undefined || total !== undefined || entries !== undefined;
+    if (currentStatus === "done" && contentChange) {
+      return res.status(403).json({
+        success: false,
+        error: "Completed lists are view only",
+      });
+    }
+
     const connection = await db.getConnection();
     await connection.beginTransaction();
 
     try {
+      if (nextStatus) {
+        await connection.query(
+          "UPDATE lists SET status = ?, updated_at = NOW() WHERE id = ?",
+          [nextStatus, id],
+        );
+      }
+
       // Update list name if provided
       if (name !== undefined) {
         await connection.query(
@@ -1774,6 +1804,14 @@ app.delete("/api/lists/:id", authenticateToken, requireCompanyUser, async (req, 
     }
     if (lists.length === 0)
       return res.status(404).json({ success: false, error: "List not found" });
+
+    const [statusRows] = await db.query("SELECT status FROM lists WHERE id = ?", [id]);
+    if (statusRows[0]?.status === "done") {
+      return res.status(403).json({
+        success: false,
+        error: "Completed lists are view only",
+      });
+    }
 
     const connection = await db.getConnection();
     await connection.beginTransaction();
@@ -2422,7 +2460,7 @@ app.delete(
       const { id } = req.params;
 
       const [entries] = await db.query(
-        `SELECT e.id, e.proof_image, l.user_id, u.company_id
+        `SELECT e.id, e.proof_image, l.user_id, l.status, u.company_id
          FROM entries e
          INNER JOIN lists l ON l.id = e.list_id
          INNER JOIN users u ON u.id = l.user_id
@@ -2452,6 +2490,12 @@ app.delete(
         return res.status(403).json({
           success: false,
           error: listReadOnlyError(req.user),
+        });
+      }
+      if (entry.status === "done") {
+        return res.status(403).json({
+          success: false,
+          error: "Completed lists are view only",
         });
       }
 

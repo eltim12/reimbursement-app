@@ -1,6 +1,12 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { parseListPage, listSearchClause, listSortClause, parseOwnerId } = require("./list-page");
+const {
+  parseListPage,
+  listSearchClause,
+  listSortClause,
+  parseListStatus,
+  parseOwnerId,
+} = require("./list-page");
 
 test("list paging stays off unless the client asks for a page", () => {
   const parsed = parseListPage({});
@@ -43,6 +49,8 @@ test("list sort accepts id, created date, and owner and rejects anything else", 
   assert.equal(listSortClause("id", "asc").sql, "ORDER BY l.id ASC");
   assert.match(listSortClause("createdAt", "desc").sql, /l\.created_at DESC, l\.id DESC/);
   assert.match(listSortClause("owner", "asc").sql, /u\.name/);
+  assert.match(listSortClause("total", "desc").sql, /l\.total DESC/);
+  assert.match(listSortClause("status", "asc").sql, /FIELD\(l\.status, 'progress', 'done'\) ASC/);
   assert.match(listSortClause("amount; drop", "asc").sql, /l\.created_at ASC/);
   assert.equal(listSortClause("createdAt", "sideways").dir, "desc");
 });
@@ -52,4 +60,11 @@ test("owner filter only keeps a positive id", () => {
   assert.equal(parseOwnerId("0"), null);
   assert.equal(parseOwnerId("nope"), null);
   assert.equal(parseOwnerId(""), null);
+});
+
+test("list status only accepts progress and done", () => {
+  assert.equal(parseListStatus("progress"), "progress");
+  assert.equal(parseListStatus("done"), "done");
+  assert.equal(parseListStatus("closed"), null);
+  assert.equal(parseListStatus(""), null);
 });

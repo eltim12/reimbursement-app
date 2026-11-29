@@ -523,6 +523,13 @@ async function migrate(existingDb = null) {
       console.log("✓ users.platform_user_id");
     }
 
+    if (!(await columnExists(db, "lists", "status"))) {
+      await db.query(
+        "ALTER TABLE lists ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'progress' AFTER name",
+      );
+      console.log("✓ lists.status");
+    }
+
     if (!(await columnExists(db, "lists", "company_id"))) {
       await db.query(
         "ALTER TABLE lists ADD COLUMN company_id INT NULL AFTER user_id",
