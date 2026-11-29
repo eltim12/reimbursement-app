@@ -23,6 +23,30 @@ function parseListPage(query = {}) {
   };
 }
 
+const LIST_SORT_COLUMNS = {
+  id: "l.id",
+  createdAt: "l.created_at",
+  owner: "COALESCE(NULLIF(u.name, ''), u.email, '')",
+};
+
+function listSortClause(sort, dir) {
+  const key = Object.prototype.hasOwnProperty.call(LIST_SORT_COLUMNS, sort)
+    ? sort
+    : "createdAt";
+  const direction = String(dir || "").toLowerCase() === "asc" ? "ASC" : "DESC";
+  const tie = key === "id" ? "" : ", l.id DESC";
+  return {
+    key,
+    dir: direction.toLowerCase(),
+    sql: `ORDER BY ${LIST_SORT_COLUMNS[key]} ${direction}${tie}`,
+  };
+}
+
+function parseOwnerId(value) {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
 function listSearchClause(q) {
   const term = String(q || "").trim();
   if (!term) return { sql: "", params: [] };
@@ -38,4 +62,6 @@ module.exports = {
   MAX_PAGE_SIZE,
   parseListPage,
   listSearchClause,
+  listSortClause,
+  parseOwnerId,
 };

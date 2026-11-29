@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { ChevronRight, Plus, Search, Trash2 } from "@lucide/vue";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Plus, Search, Trash2 } from "@lucide/vue";
 import AppShell from "@/layouts/AppShell.vue";
 import Button from "@/components/ui/Button.vue";
 import Card from "@/components/ui/Card.vue";
@@ -31,7 +31,7 @@ import { useI18n } from "@/composables/useI18n";
 import { useCompanies } from "@/composables/useCompanies";
 import { useToast } from "@/composables/useToast";
 import api from "@/services/api";
-import { formatLocaleDate } from "@/utils/formatters";
+import { formatCurrency, formatLocaleDate } from "@/utils/formatters";
 import {
   listPageClass,
   listScrollClass,
@@ -80,7 +80,7 @@ const canDeleteList = (list) => {
   return Number(list?.userId) === Number(currentUser.value.id);
 };
 const listTableColspan = computed(() => {
-  let cols = 3; // id + name + createdAt
+  let cols = 4; // id + name + total + createdAt
   if (canViewAllLists.value) cols += 1;
   if (isSuperadmin.value) cols += 1;
   if (canDeleteLists.value) cols += 1;
@@ -101,6 +101,10 @@ const showCreate = ref(false);
 const creating = ref(false);
 const search = ref("");
 const companyFilter = ref("");
+const ownerFilter = ref("");
+const owners = ref([]);
+const sortKey = ref("createdAt");
+const sortDir = ref("desc");
 const showDeleteModal = ref(false);
 const pendingDeleteList = ref(null);
 const deleting = ref(false);
@@ -108,6 +112,30 @@ let searchTimer = null;
 let loadSeq = 0;
 
 const formatCreatedAt = (value) => formatLocaleDate(value, locale.value);
+const formatListTotal = (value) => formatCurrency(Number(value) || 0, "IDR");
+
+const ownerFilterItems = computed(() => [
+  { value: "", label: t("filterAllOwners") },
+  ...owners.value.map((owner) => ({
+    value: String(owner.id),
+    label: owner.name ? `${owner.name} (${owner.email})` : owner.email,
+  })),
+]);
+
+const hasListFilters = computed(
+  () => Boolean(search.value || companyFilter.value || ownerFilter.value),
+);
+
+const compareLists = (a, b) => {
+  const dir = sortDir.value === "asc" ? 1 : -1;
+  if (sortKey.value === "id") return (Number(a.id) - Number(b.id)) * dir;
+  if (sortKey.value === "owner") {
+    const av = (a.ownerName || a.ownerEmail || "").toLowerCase();
+    const bv = (b.ownerName || b.ownerEmail || "").toLowerCase();
+    return av.localeCompare(bv) * dir;
+  }
+  return String(a.createdAt || "").localeCompare(String(b.createdAt || "")) * dir;
+};
 
 const pageCount = computed(() =>
   Math.max(1, Math.ceil((total.value || 0) / PAGE_SIZE) || 1),
@@ -133,8 +161,13 @@ const loadLists = async () => {
     };
     const q = search.value.trim();
     if (q) params.q = q;
+    params.sort = sortKey.value;
+    params.dir = sortDir.value;
     if (isSuperadmin.value && companyFilter.value) {
       params.companyId = companyFilter.value;
+    }
+    if (canViewAllLists.value && ownerFilter.value) {
+      params.ownerId = ownerFilter.value;
     }
     const response = await api.getLists(params);
     if (seq !== loadSeq) return;
@@ -167,6 +200,10 @@ const loadLists = async () => {
             .includes(q),
         );
       }
+      if (canViewAllLists.value && ownerFilter.value) {
+        rows = rows.filter((list) => String(list.userId) === String(ownerFilter.value));
+      }
+      rows.sort(compareLists);
       total.value = rows.length;
       const start = (page.value - 1) * PAGE_SIZE;
       lists.value = rows.slice(start, start + PAGE_SIZE);
@@ -174,6 +211,7 @@ const loadLists = async () => {
       total.value = Number.isFinite(serverTotal) ? serverTotal : rows.length;
       lists.value = rows;
     }
+    if (Array.isArray(response.owners)) owners.value = response.owners;
     const pages = Math.max(1, Math.ceil(total.value / PAGE_SIZE) || 1);
     if (page.value > pages) {
       page.value = pages;
@@ -201,8 +239,30 @@ const clearListFilters = async () => {
   clearTimeout(searchTimer);
   search.value = "";
   companyFilter.value = "";
+  ownerFilter.value = "";
   page.value = 1;
   await loadLists();
+};
+
+const toggleSort = async (key) => {
+  if (sortKey.value === key) {
+    sortDir.value = sortDir.value === "asc" ? "desc" : "asc";
+  } else {
+    sortKey.value = key;
+    sortDir.value = key === "owner" ? "asc" : "desc";
+  }
+  page.value = 1;
+  await loadLists();
+};
+
+const sortIcon = (key) => {
+  if (sortKey.value !== key) return ArrowUpDown;
+  return sortDir.value === "asc" ? ArrowUp : ArrowDown;
+};
+
+const sortAria = (key) => {
+  if (sortKey.value !== key) return "none";
+  return sortDir.value === "asc" ? "ascending" : "descending";
 };
 
 const goToPage = (next) => {
@@ -332,7 +392,7 @@ onMounted(async () => {
           <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
             <p class="text-sm font-medium text-neutral-900">{{ t("searchLists") }}</p>
             <Button
-              v-if="search || companyFilter"
+              v-if="hasListFilters"
               type="button"
               size="sm"
               variant="ghost"
@@ -351,6 +411,7 @@ onMounted(async () => {
                 @update:model-value="
                   async (v) => {
                     companyFilter = v ?? '';
+                    ownerFilter = '';
                     page = 1;
                     await loadLists();
                   }
@@ -364,6 +425,36 @@ onMounted(async () => {
                     <SelectItem
                       v-for="item in companyFilterItems"
                       :key="item.value || 'all-companies'"
+                      :value="item.value"
+                    >
+                      {{ item.label }}
+                    </SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+            <div v-if="canViewAllLists" class="w-full max-w-md space-y-2">
+              <Label>{{ t("filterOwner") }}</Label>
+              <Select
+                :model-value="ownerFilter"
+                :items="ownerFilterItems"
+                :placeholder="t('filterAllOwners')"
+                @update:model-value="
+                  async (v) => {
+                    ownerFilter = v ?? '';
+                    page = 1;
+                    await loadLists();
+                  }
+                "
+              >
+                <SelectTrigger class="h-11">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem
+                      v-for="item in ownerFilterItems"
+                      :key="item.value || 'all-owners'"
                       :value="item.value"
                     >
                       {{ item.label }}
@@ -410,7 +501,7 @@ onMounted(async () => {
             v-else-if="lists.length === 0"
             class="rounded-xl border border-neutral-200 bg-white px-4 py-8 text-center text-sm text-neutral-500"
           >
-            {{ search || companyFilter ? t("noListsFiltered") : t("noLists") }}
+            {{ hasListFilters ? t("noListsFiltered") : t("noLists") }}
           </div>
           <template v-else>
             <div
@@ -453,7 +544,11 @@ onMounted(async () => {
                   {{ formatCreatedAt(list.createdAt) }}
                 </p>
               </div>
-              <div class="flex shrink-0 items-center gap-1">
+              <div class="flex shrink-0 flex-col items-end gap-2">
+                <p class="font-mono text-sm tabular-nums text-neutral-900">
+                  {{ formatListTotal(list.total) }}
+                </p>
+              <div class="flex items-center gap-1">
                 <Button
                   v-if="canDeleteList(list)"
                   variant="ghost"
@@ -467,6 +562,7 @@ onMounted(async () => {
                   <span class="sr-only">{{ t("deleteList") }}</span>
                 </Button>
                 <ChevronRight class="h-4 w-4 text-neutral-400" />
+              </div>
               </div>
             </div>
           </template>
@@ -487,8 +583,18 @@ onMounted(async () => {
             <table class="w-full min-w-max text-sm">
               <thead class="border-b border-neutral-200 bg-neutral-50">
                 <tr class="text-left">
-                  <th class="whitespace-nowrap px-4 py-3 font-medium text-neutral-500">
-                    {{ t("listId") }}
+                  <th
+                    class="whitespace-nowrap px-4 py-3 font-medium text-neutral-500"
+                    :aria-sort="sortAria('id')"
+                  >
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md transition-[transform,color] duration-150 ease-out hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-neutral-400 active:scale-[0.97] motion-reduce:active:scale-100"
+                      @click="toggleSort('id')"
+                    >
+                      {{ t("listId") }}
+                      <component :is="sortIcon('id')" class="h-3.5 w-3.5" />
+                    </button>
                   </th>
                   <th class="whitespace-nowrap px-4 py-3 font-medium text-neutral-500">
                     {{ t("newListName") }}
@@ -502,11 +608,32 @@ onMounted(async () => {
                   <th
                     v-if="canViewAllLists"
                     class="whitespace-nowrap px-4 py-3 font-medium text-neutral-500"
+                    :aria-sort="sortAria('owner')"
                   >
-                    {{ t("listOwner") }}
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md transition-[transform,color] duration-150 ease-out hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-neutral-400 active:scale-[0.97] motion-reduce:active:scale-100"
+                      @click="toggleSort('owner')"
+                    >
+                      {{ t("listOwner") }}
+                      <component :is="sortIcon('owner')" class="h-3.5 w-3.5" />
+                    </button>
                   </th>
-                  <th class="whitespace-nowrap px-4 py-3 font-medium text-neutral-500">
-                    {{ t("createdAt") }}
+                  <th class="whitespace-nowrap px-4 py-3 text-right font-medium text-neutral-500">
+                    {{ t("total") }}
+                  </th>
+                  <th
+                    class="whitespace-nowrap px-4 py-3 font-medium text-neutral-500"
+                    :aria-sort="sortAria('createdAt')"
+                  >
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 rounded-md transition-[transform,color] duration-150 ease-out hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-neutral-400 active:scale-[0.97] motion-reduce:active:scale-100"
+                      @click="toggleSort('createdAt')"
+                    >
+                      {{ t("createdAt") }}
+                      <component :is="sortIcon('createdAt')" class="h-3.5 w-3.5" />
+                    </button>
                   </th>
                   <th
                     v-if="canDeleteLists"
@@ -522,7 +649,7 @@ onMounted(async () => {
                     :colspan="listTableColspan"
                     class="px-4 py-8 text-center text-neutral-500"
                   >
-                    {{ search || companyFilter ? t("noListsFiltered") : t("noLists") }}
+                    {{ hasListFilters ? t("noListsFiltered") : t("noLists") }}
                   </td>
                 </tr>
                 <tr
@@ -553,6 +680,9 @@ onMounted(async () => {
                     <div class="text-xs text-neutral-500">
                       {{ list.ownerEmail || "" }}
                     </div>
+                  </td>
+                  <td class="whitespace-nowrap px-4 py-3 text-right font-mono tabular-nums text-neutral-900">
+                    {{ formatListTotal(list.total) }}
                   </td>
                   <td class="whitespace-nowrap px-4 py-3 font-mono text-neutral-600">
                     {{ formatCreatedAt(list.createdAt) }}

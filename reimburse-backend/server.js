@@ -5,7 +5,7 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs-extra");
 const db = require("./config/database");
-const { parseListPage, listSearchClause } = require("./list-page");
+const { parseListPage, listSearchClause, listSortClause, parseOwnerId } = require("./list-page");
 const {
   compressAndSaveImage,
   deleteImage,
@@ -1396,6 +1396,28 @@ const findCompanyList = async (listId, companyId, { ownerId = null } = {}) => {
   return rows;
 };
 
+async function listOwners(companyId) {
+  if (companyId == null) {
+    const [rows] = await db.query(
+      `SELECT DISTINCT u.id, u.name, u.email
+       FROM users u
+       INNER JOIN lists l ON l.user_id = u.id
+       WHERE COALESCE(l.company_id, u.company_id) IS NOT NULL
+       ORDER BY u.name ASC, u.email ASC`,
+    );
+    return rows;
+  }
+  const [rows] = await db.query(
+    `SELECT DISTINCT u.id, u.name, u.email
+     FROM users u
+     INNER JOIN lists l ON l.user_id = u.id
+     WHERE COALESCE(l.company_id, u.company_id) = ?
+     ORDER BY u.name ASC, u.email ASC`,
+    [companyId],
+  );
+  return rows;
+}
+
 function formatListRow(list) {
   return {
     id: list.id,
@@ -1422,6 +1444,10 @@ app.get("/api/lists", authenticateToken, requireCompanyUser, async (req, res) =>
 
     const pageQuery = parseListPage(req.query);
     const search = listSearchClause(pageQuery.q);
+    const sort = listSortClause(req.query.sort, req.query.dir);
+    const ownerId = canViewAllLists(req.user) ? parseOwnerId(req.query.ownerId) : null;
+    const ownerSql = ownerId ? " AND l.user_id = ?" : "";
+    const ownerParams = ownerId ? [ownerId] : [];
     const limitSql = pageQuery.paginate
       ? ` LIMIT ${pageQuery.pageSize} OFFSET ${pageQuery.offset}`
       : "";
@@ -1439,15 +1465,15 @@ app.get("/api/lists", authenticateToken, requireCompanyUser, async (req, res) =>
          INNER JOIN users u ON u.id = l.user_id
          LEFT JOIN companies c ON c.id = COALESCE(l.company_id, u.company_id)`;
       if (scope.companyId == null) {
-        const whereSql = `WHERE COALESCE(l.company_id, u.company_id) IS NOT NULL${search.sql}`;
+        const whereSql = `WHERE COALESCE(l.company_id, u.company_id) IS NOT NULL${ownerSql}${search.sql}`;
         countSql = `SELECT COUNT(*) AS total ${fromSql} ${whereSql}`;
-        dataSql = `${selectSql} ${fromSql} ${whereSql} ORDER BY l.created_at DESC${limitSql}`;
-        filterParams = search.params;
+        dataSql = `${selectSql} ${fromSql} ${whereSql} ${sort.sql}${limitSql}`;
+        filterParams = [...ownerParams, ...search.params];
       } else {
-        const whereSql = `WHERE COALESCE(l.company_id, u.company_id) = ?${search.sql}`;
+        const whereSql = `WHERE COALESCE(l.company_id, u.company_id) = ?${ownerSql}${search.sql}`;
         countSql = `SELECT COUNT(*) AS total ${fromSql} ${whereSql}`;
-        dataSql = `${selectSql} ${fromSql} ${whereSql} ORDER BY l.created_at DESC${limitSql}`;
-        filterParams = [scope.companyId, ...search.params];
+        dataSql = `${selectSql} ${fromSql} ${whereSql} ${sort.sql}${limitSql}`;
+        filterParams = [scope.companyId, ...ownerParams, ...search.params];
       }
     } else {
       const fromSql = `FROM lists l
@@ -1455,7 +1481,7 @@ app.get("/api/lists", authenticateToken, requireCompanyUser, async (req, res) =>
          LEFT JOIN companies c ON c.id = COALESCE(l.company_id, u.company_id)`;
       const whereSql = `WHERE l.user_id = ?${search.sql}`;
       countSql = `SELECT COUNT(*) AS total ${fromSql} ${whereSql}`;
-      dataSql = `${selectSql} ${fromSql} ${whereSql} ORDER BY l.created_at DESC${limitSql}`;
+      dataSql = `${selectSql} ${fromSql} ${whereSql} ${sort.sql}${limitSql}`;
       filterParams = [req.user.id, ...search.params];
     }
 
@@ -1463,11 +1489,19 @@ app.get("/api/lists", authenticateToken, requireCompanyUser, async (req, res) =>
     const [lists] = await db.query(dataSql, [...filterParams, ...limitParams]);
     const total = Number(countRow?.total || 0);
     const formattedLists = lists.map(formatListRow);
+    const owners = canViewAllLists(req.user)
+      ? (await listOwners(scope.companyId)).map((owner) => ({
+          id: owner.id,
+          name: owner.name || "",
+          email: owner.email,
+        }))
+      : [];
 
     res.json({
       success: true,
       companyId: scope.companyId,
       lists: formattedLists,
+      owners,
       total,
       page: pageQuery.paginate ? pageQuery.page : 1,
       pageSize: pageQuery.paginate ? pageQuery.pageSize : total,

@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { parseListPage, listSearchClause } = require("./list-page");
+const { parseListPage, listSearchClause, listSortClause, parseOwnerId } = require("./list-page");
 
 test("list paging stays off unless the client asks for a page", () => {
   const parsed = parseListPage({});
@@ -37,4 +37,19 @@ test("search escapes LIKE wildcards and matches id, name, and owner", () => {
     "%100\\%\\_a%",
   ]);
   assert.equal(listSearchClause("  ").sql, "");
+});
+
+test("list sort accepts id, created date, and owner and rejects anything else", () => {
+  assert.equal(listSortClause("id", "asc").sql, "ORDER BY l.id ASC");
+  assert.match(listSortClause("createdAt", "desc").sql, /l\.created_at DESC, l\.id DESC/);
+  assert.match(listSortClause("owner", "asc").sql, /u\.name/);
+  assert.match(listSortClause("amount; drop", "asc").sql, /l\.created_at ASC/);
+  assert.equal(listSortClause("createdAt", "sideways").dir, "desc");
+});
+
+test("owner filter only keeps a positive id", () => {
+  assert.equal(parseOwnerId("12"), 12);
+  assert.equal(parseOwnerId("0"), null);
+  assert.equal(parseOwnerId("nope"), null);
+  assert.equal(parseOwnerId(""), null);
 });
