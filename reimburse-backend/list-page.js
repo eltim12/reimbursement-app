@@ -51,6 +51,12 @@ function parseListStatus(value) {
   return LIST_STATUSES.has(status) ? status : null;
 }
 
+function listStatusClause(status) {
+  const parsed = parseListStatus(status);
+  if (!parsed) return { sql: "", params: [] };
+  return { sql: " AND l.status = ?", params: [parsed] };
+}
+
 function parseOwnerId(value) {
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
@@ -73,5 +79,6 @@ module.exports = {
   listSearchClause,
   listSortClause,
   parseListStatus,
+  listStatusClause,
   parseOwnerId,
 };

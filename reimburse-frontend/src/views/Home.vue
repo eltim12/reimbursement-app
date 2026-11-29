@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Plus, Search, Trash2 } from "@lucide/vue";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Plus, Trash2 } from "@lucide/vue";
 import AppShell from "@/layouts/AppShell.vue";
 import Button from "@/components/ui/Button.vue";
 import Card from "@/components/ui/Card.vue";
@@ -97,10 +97,30 @@ const canUpdateListStatus = (list) => {
 };
 
 const PAGE_SIZE = 20;
+const LIST_VIEW_KEY = "whtb.reimbursement.listView";
+const SORT_KEYS = new Set(["id", "createdAt", "owner", "total", "status"]);
+
+const readListView = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIST_VIEW_KEY) || "null");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+};
+
+const storedId = (value) => (/^\d+$/.test(String(value ?? "")) ? String(value) : "");
+const storedPage = (value) => {
+  const pageNumber = Number.parseInt(value, 10);
+  return Number.isFinite(pageNumber) && pageNumber > 0 ? pageNumber : 1;
+};
+
+const savedListView = readListView();
+
 const loading = ref(false);
 const lists = ref([]);
 const total = ref(0);
-const page = ref(1);
+const page = ref(storedPage(savedListView.page));
 const desktopList = useMinMd();
 const loadError = ref("");
 const newListName = ref("");
@@ -108,17 +128,38 @@ const nameError = ref("");
 const nameInput = ref(null);
 const showCreate = ref(false);
 const creating = ref(false);
-const search = ref("");
-const companyFilter = ref("");
-const ownerFilter = ref("");
+const companyFilter = ref(storedId(savedListView.companyFilter));
+const ownerFilter = ref(storedId(savedListView.ownerFilter));
+const statusFilter = ref(
+  savedListView.statusFilter === "progress" || savedListView.statusFilter === "done"
+    ? savedListView.statusFilter
+    : "",
+);
 const owners = ref([]);
-const sortKey = ref("createdAt");
-const sortDir = ref("desc");
+const sortKey = ref(SORT_KEYS.has(savedListView.sortKey) ? savedListView.sortKey : "createdAt");
+const sortDir = ref(savedListView.sortDir === "asc" ? "asc" : "desc");
 const showDeleteModal = ref(false);
 const pendingDeleteList = ref(null);
 const deleting = ref(false);
-let searchTimer = null;
 let loadSeq = 0;
+
+const saveListView = () => {
+  try {
+    localStorage.setItem(
+      LIST_VIEW_KEY,
+      JSON.stringify({
+        sortKey: sortKey.value,
+        sortDir: sortDir.value,
+        companyFilter: companyFilter.value,
+        ownerFilter: ownerFilter.value,
+        statusFilter: statusFilter.value,
+        page: page.value,
+      }),
+    );
+  } catch {
+    // Private mode can block storage. The current view still works for this visit.
+  }
+};
 
 const formatCreatedAt = (value) => formatLocaleDate(value, locale.value);
 const formatListTotal = (value) => formatCurrency(Number(value) || 0, "IDR");
@@ -132,8 +173,13 @@ const ownerFilterItems = computed(() => [
 ]);
 
 const hasListFilters = computed(
-  () => Boolean(search.value || companyFilter.value || ownerFilter.value),
+  () => Boolean(companyFilter.value || ownerFilter.value || statusFilter.value),
 );
+const statusFilterItems = computed(() => [
+  { value: "", label: t("filterAllStatuses") },
+  { value: "progress", label: t("statusProgress") },
+  { value: "done", label: t("statusDone") },
+]);
 
 const compareLists = (a, b) => {
   const dir = sortDir.value === "asc" ? 1 : -1;
@@ -180,10 +226,9 @@ const loadLists = async () => {
       page: page.value,
       pageSize: PAGE_SIZE,
     };
-    const q = search.value.trim();
-    if (q) params.q = q;
     params.sort = sortKey.value;
     params.dir = sortDir.value;
+    if (statusFilter.value) params.status = statusFilter.value;
     if (isSuperadmin.value && companyFilter.value) {
       params.companyId = companyFilter.value;
     }
@@ -212,15 +257,8 @@ const loadLists = async () => {
     const serverPaged =
       Number.isFinite(serverTotal) && rows.length <= PAGE_SIZE && serverTotal >= rows.length;
     if (!serverPaged && rows.length > PAGE_SIZE) {
-      const q = search.value.trim().toLowerCase();
-      if (q) {
-        rows = rows.filter((list) =>
-          [list.id, list.name, list.ownerName, list.ownerEmail]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase()
-            .includes(q),
-        );
+      if (statusFilter.value) {
+        rows = rows.filter((list) => list.status === statusFilter.value);
       }
       if (canViewAllLists.value && ownerFilter.value) {
         rows = rows.filter((list) => String(list.userId) === String(ownerFilter.value));
@@ -249,19 +287,10 @@ const loadLists = async () => {
   }
 };
 
-const scheduleSearch = () => {
-  page.value = 1;
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    loadLists();
-  }, 250);
-};
-
 const clearListFilters = async () => {
-  clearTimeout(searchTimer);
-  search.value = "";
   companyFilter.value = "";
   ownerFilter.value = "";
+  statusFilter.value = "";
   page.value = 1;
   await loadLists();
 };
@@ -351,7 +380,9 @@ const updateListStatus = async (list, status) => {
     const response = await api.updateList(list.id, { status });
     if (!response.success) throw new Error("failed");
     list.status = status;
-    if (sortKey.value === "status") await loadLists();
+    if (sortKey.value === "status" || (statusFilter.value && statusFilter.value !== status)) {
+      await loadLists();
+    }
   } catch {
     showToast(t("failedToUpdateStatus"), "error");
     await loadLists();
@@ -391,6 +422,8 @@ const confirmDeleteList = async () => {
   }
 };
 
+watch([sortKey, sortDir, companyFilter, ownerFilter, statusFilter, page], saveListView);
+
 onMounted(async () => {
   if (isSuperadmin.value) {
     await loadCompanies();
@@ -428,7 +461,7 @@ onMounted(async () => {
       <div :class="listSectionClass">
         <div class="rounded-xl border border-neutral-200 bg-white p-4">
           <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <p class="text-sm font-medium text-neutral-900">{{ t("searchLists") }}</p>
+            <p class="text-sm font-medium text-neutral-900">{{ t("listFilters") }}</p>
             <Button
               v-if="hasListFilters"
               type="button"
@@ -489,16 +522,35 @@ onMounted(async () => {
                 "
               />
             </div>
-            <div class="relative w-full max-w-md">
-              <Search
-                class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-neutral-400"
-              />
-              <Input
-                v-model="search"
-                class="h-11 pl-9"
-                :placeholder="t('searchLists')"
-                @input="scheduleSearch"
-              />
+            <div class="w-full max-w-xs space-y-2">
+              <Label>{{ t("filterStatus") }}</Label>
+              <Select
+                :model-value="statusFilter"
+                :items="statusFilterItems"
+                :placeholder="t('filterAllStatuses')"
+                @update:model-value="
+                  async (v) => {
+                    statusFilter = v ?? '';
+                    page = 1;
+                    await loadLists();
+                  }
+                "
+              >
+                <SelectTrigger class="h-11">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem
+                      v-for="item in statusFilterItems"
+                      :key="item.value || 'all-statuses'"
+                      :value="item.value"
+                    >
+                      {{ item.label }}
+                    </SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
             </div>
           </div>
         </div>

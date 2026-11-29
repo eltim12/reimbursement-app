@@ -5,6 +5,7 @@ const {
   listSearchClause,
   listSortClause,
   parseListStatus,
+  listStatusClause,
   parseOwnerId,
 } = require("./list-page");
 
@@ -67,4 +68,6 @@ test("list status only accepts progress and done", () => {
   assert.equal(parseListStatus("done"), "done");
   assert.equal(parseListStatus("closed"), null);
   assert.equal(parseListStatus(""), null);
+  assert.deepEqual(listStatusClause("done"), { sql: " AND l.status = ?", params: ["done"] });
+  assert.deepEqual(listStatusClause("nope"), { sql: "", params: [] });
 });

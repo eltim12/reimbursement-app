@@ -9,6 +9,7 @@ const {
   parseListPage,
   listSearchClause,
   listSortClause,
+  listStatusClause,
   parseListStatus,
   parseOwnerId,
 } = require("./list-page");
@@ -1451,6 +1452,7 @@ app.get("/api/lists", authenticateToken, requireCompanyUser, async (req, res) =>
 
     const pageQuery = parseListPage(req.query);
     const search = listSearchClause(pageQuery.q);
+    const status = listStatusClause(req.query.status);
     const sort = listSortClause(req.query.sort, req.query.dir);
     const ownerId = canViewAllLists(req.user) ? parseOwnerId(req.query.ownerId) : null;
     const ownerSql = ownerId ? " AND l.user_id = ?" : "";
@@ -1472,24 +1474,24 @@ app.get("/api/lists", authenticateToken, requireCompanyUser, async (req, res) =>
          INNER JOIN users u ON u.id = l.user_id
          LEFT JOIN companies c ON c.id = COALESCE(l.company_id, u.company_id)`;
       if (scope.companyId == null) {
-        const whereSql = `WHERE COALESCE(l.company_id, u.company_id) IS NOT NULL${ownerSql}${search.sql}`;
+        const whereSql = `WHERE COALESCE(l.company_id, u.company_id) IS NOT NULL${ownerSql}${status.sql}${search.sql}`;
         countSql = `SELECT COUNT(*) AS total ${fromSql} ${whereSql}`;
         dataSql = `${selectSql} ${fromSql} ${whereSql} ${sort.sql}${limitSql}`;
-        filterParams = [...ownerParams, ...search.params];
+        filterParams = [...ownerParams, ...status.params, ...search.params];
       } else {
-        const whereSql = `WHERE COALESCE(l.company_id, u.company_id) = ?${ownerSql}${search.sql}`;
+        const whereSql = `WHERE COALESCE(l.company_id, u.company_id) = ?${ownerSql}${status.sql}${search.sql}`;
         countSql = `SELECT COUNT(*) AS total ${fromSql} ${whereSql}`;
         dataSql = `${selectSql} ${fromSql} ${whereSql} ${sort.sql}${limitSql}`;
-        filterParams = [scope.companyId, ...ownerParams, ...search.params];
+        filterParams = [scope.companyId, ...ownerParams, ...status.params, ...search.params];
       }
     } else {
       const fromSql = `FROM lists l
          LEFT JOIN users u ON u.id = l.user_id
          LEFT JOIN companies c ON c.id = COALESCE(l.company_id, u.company_id)`;
-      const whereSql = `WHERE l.user_id = ?${search.sql}`;
+      const whereSql = `WHERE l.user_id = ?${status.sql}${search.sql}`;
       countSql = `SELECT COUNT(*) AS total ${fromSql} ${whereSql}`;
       dataSql = `${selectSql} ${fromSql} ${whereSql} ${sort.sql}${limitSql}`;
-      filterParams = [req.user.id, ...search.params];
+      filterParams = [req.user.id, ...status.params, ...search.params];
     }
 
     const [[countRow]] = await db.query(countSql, filterParams);
