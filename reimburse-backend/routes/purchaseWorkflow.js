@@ -284,9 +284,12 @@ function registerPurchaseWorkflow({
       const companyId = Number(req.query.companyId);
       const q = String(req.query.q || "").trim();
       const supplier = String(req.query.supplier || "").trim();
-      if (!Number.isFinite(companyId)) return res.status(400).json({ error: "companyId is required" });
-      const params = [companyId];
+      const params = [];
       let search = "";
+      if (Number.isFinite(companyId) && companyId > 0) {
+        search += " AND o.company_id = ?";
+        params.push(companyId);
+      }
       if (q) {
         search += " AND (o.po_code LIKE ? OR poi.supplier LIKE ?)";
         params.push(`%${q}%`, `%${q}%`);
@@ -300,8 +303,7 @@ function registerPurchaseWorkflow({
                 poi.*
          FROM purchasing_order_items poi
          JOIN purchasing_orders o ON o.id = poi.order_id
-         WHERE o.company_id = ?
-           AND poi.workflow_linked = 1
+         WHERE poi.workflow_linked = 1
            AND poi.fulfillment_type IN ('inventory', 'direct_use')
            AND poi.status IN ('ordered', 'received')
            ${search}
