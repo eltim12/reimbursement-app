@@ -111,7 +111,7 @@ async function resolveFinanceUserFromPlatform(decoded) {
   let users = [];
   if (decoded.sub) {
     [users] = await db.query(
-      `SELECT u.id, u.email, u.role, u.company_id, u.purchasing_editor, u.name,
+      `SELECT u.id, u.email, u.role, u.company_id, u.purchasing_editor, u.purchasing_commercial, u.name,
               c.purchasing_enabled
        FROM users u
        LEFT JOIN companies c ON c.id = u.company_id
@@ -121,7 +121,7 @@ async function resolveFinanceUserFromPlatform(decoded) {
   }
   if (!users.length && decoded.email) {
     [users] = await db.query(
-      `SELECT u.id, u.email, u.role, u.company_id, u.purchasing_editor, u.name,
+      `SELECT u.id, u.email, u.role, u.company_id, u.purchasing_editor, u.purchasing_commercial, u.name,
               c.purchasing_enabled
        FROM users u
        LEFT JOIN companies c ON c.id = u.company_id
@@ -163,7 +163,7 @@ async function resolveFinanceUserFromPlatform(decoded) {
       ],
     );
     [users] = await db.query(
-      `SELECT u.id, u.email, u.role, u.company_id, u.purchasing_editor, u.name,
+      `SELECT u.id, u.email, u.role, u.company_id, u.purchasing_editor, u.purchasing_commercial, u.name,
               c.purchasing_enabled
        FROM users u
        LEFT JOIN companies c ON c.id = u.company_id
@@ -213,6 +213,7 @@ async function resolveFinanceUserFromPlatform(decoded) {
     role,
     company_id: decoded.plat ? null : companyId ?? u.company_id ?? null,
     purchasing_editor: !!u.purchasing_editor,
+    purchasing_commercial: !!u.purchasing_commercial,
     purchasing_enabled,
     platform: true,
     auth_user_id: decoded.sub,
@@ -265,7 +266,7 @@ const authenticateToken = (req, res, next) => {
 
       const decoded = await tryLegacy();
       const [users] = await db.query(
-        `SELECT u.id, u.email, u.role, u.company_id, u.purchasing_editor,
+        `SELECT u.id, u.email, u.role, u.company_id, u.purchasing_editor, u.purchasing_commercial,
                 c.purchasing_enabled
          FROM users u
          LEFT JOIN companies c ON c.id = u.company_id
@@ -281,6 +282,7 @@ const authenticateToken = (req, res, next) => {
         role: users[0].role || "user",
         company_id: users[0].company_id ?? null,
         purchasing_editor: !!users[0].purchasing_editor,
+        purchasing_commercial: !!users[0].purchasing_commercial,
         purchasing_enabled: !!users[0].purchasing_enabled,
         platform: false,
       };
@@ -561,6 +563,7 @@ app.post("/api/auth/login", async (req, res) => {
         role,
         company_id,
         purchasing_editor,
+        purchasing_commercial: !!user.purchasing_commercial,
         purchasing_enabled,
       },
     });

@@ -1,0 +1,702 @@
+const path = require("path");
+const fs = require("fs");
+const multer = require("multer");
+const flow = require("../services/purchaseFlow");
+
+const invoiceDir = path.join(__dirname, "..", "private", "invoices");
+
+function hasCommercial(user) {
+  return Boolean(user?.purchasing_commercial);
+}
+
+function present(order, user) {
+  if (!order) return order;
+  return hasCommercial(user) ? order : flow.stripCommercial(order);
+}
+
+function toFlowLine(row, posts) {
+  const mine = posts.filter((post) => Number(post.item_id) === Number(row.id));
+  const accepted = mine
+    .filter((post) => !post.exception_code)
+    .reduce((sum, post) => sum + flow.qty(post.accepted_qty), 0);
+  const posted = mine
+    .filter((post) => post.posting_status === "posted" && !post.exception_code)
+    .reduce((sum, post) => sum + flow.qty(post.accepted_qty), 0);
+  const needs = mine.some((post) => post.posting_status === "needs_attention");
+  return {
+    id: row.id,
+    legacyStatus: row.status,
+    quantity: Number(row.quantity),
+    unit: row.unit,
+    supplier: row.supplier || "",
+    fulfillment: row.fulfillment_type || "inventory",
+    workflowLinked: Number(row.workflow_linked) === 1,
+    orderedQty: row.ordered_qty != null ? Number(row.ordered_qty) : Number(row.quantity),
+    acceptedQty: accepted,
+    cancelledQty: Number(row.cancelled_qty || 0),
+    postedQty: posted,
+    returnedQty: 0,
+    allocatedQty: 0,
+    postingStatus: needs ? "needs_attention" : posted > 0 ? "posted" : "pending",
+    agreedPrice: row.agreed_unit_price != null ? Number(row.agreed_unit_price) : null,
+    currency: row.price_currency || "IDR",
+    sku: row.stock_sku || "",
+  };
+}
+
+async function loadPosts(db, orderId) {
+  const [rows] = await db.query(
+    `SELECT * FROM purchasing_receipt_posts WHERE order_id = ? ORDER BY id ASC`,
+    [orderId],
+  );
+  return rows;
+}
+
+async function decorate(db, order) {
+  if (!order) return order;
+  const posts = await loadPosts(db, order.id);
+  const [invoices] = await db.query(
+    `SELECT id, supplier, invoice_number, invoice_date, currency, status, total, variance_reason
+     FROM purchasing_invoices WHERE order_id = ? ORDER BY id ASC`,
+    [order.id],
+  );
+  const lines = [];
+  const [itemRows] = await db.query(
+    `SELECT * FROM purchasing_order_items WHERE order_id = ?`,
+    [order.id],
+  );
+  for (const row of itemRows) lines.push(toFlowLine(row, posts));
+  const byId = new Map(lines.map((line) => [line.id, line]));
+  order.items = (order.items || []).map((item) => {
+    const flowLine = byId.get(item.id);
+    if (!flowLine) return item;
+    return {
+      ...item,
+      fulfillment_type: flowLine.fulfillment,
+      workflow_linked: flowLine.workflowLinked ? 1 : 0,
+      stock_sku: flowLine.sku,
+      ordered_qty: flowLine.orderedQty,
+      accepted_qty: flowLine.acceptedQty,
+      cancelled_qty: flowLine.cancelledQty,
+      outstanding_qty: flow.outstanding(flowLine),
+      delivery_status: flow.deliveryStatus(flowLine),
+      stock_status: flow.stockStatus(flowLine),
+      agreed_unit_price: flowLine.agreedPrice,
+      price_currency: flowLine.currency,
+    };
+  });
+  order.delivery_status = flow.headerDelivery(lines) || order.status;
+  order.stock_status = flow.headerStock(lines);
+  order.invoice_status = flow.invoiceHeaderStatus(lines, invoices);
+  order.receipts = posts.map((post) => ({
+    id: post.id,
+    document_id: post.logistics_doc_id,
+    document_number: post.document_number,
+    item_id: post.item_id,
+    accepted_qty: Number(post.accepted_qty),
+    rejected_qty: Number(post.rejected_qty),
+    inspection_qty: Number(post.inspection_qty),
+    posting_status: post.posting_status,
+    exception_code: post.exception_code,
+    submission_id: post.submission_id,
+  }));
+  order.invoices = invoices.map((row) => ({
+    id: row.id,
+    supplier: row.supplier,
+    invoice_number: row.invoice_number,
+    invoice_date: row.invoice_date,
+    currency: row.currency,
+    status: row.status,
+    total: row.total != null ? Number(row.total) : null,
+    variance_reason: row.variance_reason,
+  }));
+  order.workflow_linked = order.items.some((item) => Number(item.workflow_linked) === 1);
+  return order;
+}
+
+function internalOk(req) {
+  const expected = process.env.PLATFORM_INTERNAL_SECRET || "";
+  const got = req.headers["x-platform-internal-secret"] || "";
+  return Boolean(expected) && got === expected;
+}
+
+function registerPurchaseWorkflow({
+  app,
+  db,
+  authenticateToken,
+  requireCompanyUser,
+  isSuperadmin,
+  canFullEditPurchasing,
+  loadOrder,
+}) {
+  fs.mkdirSync(invoiceDir, { recursive: true });
+  const upload = multer({
+    dest: invoiceDir,
+    limits: { fileSize: 8 * 1024 * 1024 },
+  });
+
+  async function orderOr404(req, res) {
+    const order = await loadOrder(req.params.id);
+    if (!order) {
+      res.status(404).json({ success: false, error: "Purchase order not found" });
+      return null;
+    }
+    if (!isSuperadmin(req.user) && order.company_id !== req.user.company_id) {
+      res.status(403).json({ success: false, error: "Forbidden" });
+      return null;
+    }
+    return decorate(db, order);
+  }
+
+  app.post(
+    "/api/purchasing/:id/place-order",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      try {
+        if (!canFullEditPurchasing(req.user)) {
+          return res.status(403).json({ success: false, error: "Not allowed to place this order" });
+        }
+        const order = await orderOr404(req, res);
+        if (!order) return;
+        const priced = (req.body.lines || []).some(
+          (line) => line.agreedPrice != null && line.agreedPrice !== "",
+        );
+        if (priced && !hasCommercial(req.user)) {
+          return res.status(403).json({ success: false, error: "Commercial data grant is required to record a price" });
+        }
+        const [rows] = await db.query(
+          `SELECT * FROM purchasing_order_items WHERE order_id = ?`,
+          [order.id],
+        );
+        const posts = await loadPosts(db, order.id);
+        const existing = rows.map((row) => toFlowLine(row, posts));
+        const plan = flow.planPlaceOrder(existing, req.body || {});
+        if (plan.error) return res.status(400).json({ success: false, error: plan.error });
+        const conn = await db.getConnection();
+        try {
+          await conn.beginTransaction();
+          for (const placed of plan.placed) {
+            await conn.query(
+              `UPDATE purchasing_order_items SET
+                 status = 'ordered',
+                 supplier = ?,
+                 fulfillment_type = ?,
+                 stock_sku = ?,
+                 unit = ?,
+                 ordered_qty = ?,
+                 ordered_at = NOW(),
+                 ordered_by_id = ?,
+                 expected_delivery = ?,
+                 destination_site = ?,
+                 agreed_unit_price = ?,
+                 price_currency = ?,
+                 workflow_linked = 1
+               WHERE id = ? AND order_id = ? AND status = 'approved'`,
+              [
+                placed.supplier,
+                placed.fulfillment,
+                placed.sku || null,
+                placed.unit,
+                placed.orderedQty,
+                req.user.id,
+                placed.expectedDelivery,
+                placed.destination,
+                placed.agreedPrice,
+                placed.currency,
+                placed.id,
+                order.id,
+              ],
+            );
+            await conn.query(
+              `INSERT INTO purchasing_line_revisions
+                 (order_id, item_id, actor_id, reason, change_json)
+               VALUES (?, ?, ?, ?, ?)`,
+              [
+                order.id,
+                placed.id,
+                req.user.id,
+                "place-order",
+                JSON.stringify({ orderedQty: placed.orderedQty, supplier: placed.supplier, sku: placed.sku }),
+              ],
+            );
+          }
+          await conn.query(
+            `UPDATE purchasing_orders SET destination_site = ?, expected_delivery = ?, status_updated_at = NOW() WHERE id = ?`,
+            [plan.destination, req.body.expectedDelivery || null, order.id],
+          );
+          await conn.commit();
+        } catch (error) {
+          await conn.rollback();
+          throw error;
+        } finally {
+          conn.release();
+        }
+        const fresh = present(await decorate(db, await loadOrder(order.id)), req.user);
+        res.json({ success: true, order: fresh });
+      } catch (error) {
+        console.error("place-order", error.message);
+        res.status(500).json({ success: false, error: "Could not place the order" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/purchasing/:id/accept-service",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      try {
+        if (!canFullEditPurchasing(req.user)) {
+          return res.status(403).json({ success: false, error: "Forbidden" });
+        }
+        const order = await orderOr404(req, res);
+        if (!order) return;
+        const itemId = Number(req.body.itemId);
+        const note = String(req.body.note || "").trim();
+        if (!note) return res.status(400).json({ success: false, error: "Acceptance note is required" });
+        const [rows] = await db.query(
+          `SELECT * FROM purchasing_order_items WHERE id = ? AND order_id = ?`,
+          [itemId, order.id],
+        );
+        const row = rows[0];
+        if (!row || row.fulfillment_type !== "service" || Number(row.workflow_linked) !== 1) {
+          return res.status(400).json({ success: false, error: "Only an ordered service line can be accepted here" });
+        }
+        await db.query(
+          `UPDATE purchasing_order_items
+             SET status = 'received', received_note = ?, received_at = NOW()
+           WHERE id = ?`,
+          [note, itemId],
+        );
+        res.json({ success: true, order: present(await decorate(db, await loadOrder(order.id)), req.user) });
+      } catch (error) {
+        console.error("accept-service", error.message);
+        res.status(500).json({ success: false, error: "Could not accept the service" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/internal/purchasing/open-lines",
+    async (req, res) => {
+      if (!internalOk(req)) return res.status(401).json({ error: "Unauthorized" });
+      const companyId = Number(req.query.companyId);
+      const q = String(req.query.q || "").trim();
+      const supplier = String(req.query.supplier || "").trim();
+      if (!Number.isFinite(companyId)) return res.status(400).json({ error: "companyId is required" });
+      const params = [companyId];
+      let search = "";
+      if (q) {
+        search += " AND (o.po_code LIKE ? OR poi.supplier LIKE ?)";
+        params.push(`%${q}%`, `%${q}%`);
+      }
+      if (supplier) {
+        search += " AND poi.supplier = ?";
+        params.push(supplier);
+      }
+      const [rows] = await db.query(
+        `SELECT o.id AS order_id, o.po_code, o.company_id, o.destination_site,
+                poi.*
+         FROM purchasing_order_items poi
+         JOIN purchasing_orders o ON o.id = poi.order_id
+         WHERE o.company_id = ?
+           AND poi.workflow_linked = 1
+           AND poi.fulfillment_type IN ('inventory', 'direct_use')
+           AND poi.status IN ('ordered', 'received')
+           ${search}
+         ORDER BY o.id DESC, poi.sort_order ASC`,
+        params,
+      );
+      const orderIds = [...new Set(rows.map((row) => row.order_id))];
+      const posts = orderIds.length
+        ? (await db.query(
+            `SELECT * FROM purchasing_receipt_posts WHERE order_id IN (${orderIds.map(() => "?").join(",")})`,
+            orderIds,
+          ))[0]
+        : [];
+      const grouped = new Map();
+      for (const row of rows) {
+        const flowLine = toFlowLine(row, posts.filter((post) => post.order_id === row.order_id));
+        if (!flow.eligibleForLogistics(flowLine)) continue;
+        if (!grouped.has(row.order_id)) {
+          grouped.set(row.order_id, {
+            id: row.order_id,
+            poCode: row.po_code,
+            companyId: row.company_id,
+            supplier: row.supplier || "",
+            destination: row.destination_site || "",
+            lines: [],
+          });
+        }
+        grouped.get(row.order_id).lines.push({
+          id: row.id,
+          itemName: row.item_name,
+          sku: row.stock_sku || "",
+          unit: row.unit,
+          fulfillment: row.fulfillment_type,
+          ordered: flowLine.orderedQty,
+          accepted: flowLine.acceptedQty,
+          outstanding: flow.outstanding(flowLine),
+          cancelled: flowLine.cancelledQty,
+        });
+      }
+      res.json({ orders: [...grouped.values()].filter((order) => order.lines.length) });
+    },
+  );
+
+  app.post("/api/internal/purchasing/receipts", async (req, res) => {
+    if (!internalOk(req)) return res.status(401).json({ error: "Unauthorized" });
+    const body = req.body || {};
+    const companyId = Number(body.companyId);
+    if (!Number.isFinite(companyId) || !body.submissionId || !body.documentId) {
+      return res.status(400).json({ error: "companyId, submissionId, and documentId are required" });
+    }
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const lineIds = (body.lines || []).map((line) => Number(line.poLineId)).filter(Number.isFinite);
+      if (!lineIds.length) {
+        await conn.rollback();
+        return res.status(400).json({ error: "At least one receipt line is required" });
+      }
+      const [rows] = await conn.query(
+        `SELECT poi.*, o.company_id
+         FROM purchasing_order_items poi
+         JOIN purchasing_orders o ON o.id = poi.order_id
+         WHERE poi.id IN (${lineIds.map(() => "?").join(",")})
+         FOR UPDATE`,
+        lineIds,
+      );
+      if (rows.some((row) => Number(row.company_id) !== companyId)) {
+        await conn.rollback();
+        return res.status(403).json({ error: "Company scope does not match" });
+      }
+      const orderIds = [...new Set(rows.map((row) => row.order_id))];
+      const [posts] = await conn.query(
+        `SELECT * FROM purchasing_receipt_posts WHERE order_id IN (${orderIds.map(() => "?").join(",")})`,
+        orderIds,
+      );
+      const flowLines = rows.map((row) => toFlowLine(row, posts));
+      const plan = flow.planReceipt(flowLines, posts.map((post) => ({
+        submissionId: post.submission_id,
+        lineId: post.item_id,
+        batchNo: post.batch_no || "",
+      })), body);
+      if (plan.error) {
+        await conn.rollback();
+        return res.status(400).json({ error: plan.error });
+      }
+      for (const row of plan.apply) {
+        const source = rows.find((item) => Number(item.id) === Number(row.lineId));
+        await conn.query(
+          `INSERT INTO purchasing_receipt_posts
+             (company_id, order_id, item_id, logistics_doc_id, submission_id, document_number,
+              accepted_qty, rejected_qty, inspection_qty, batch_no, sku, posting_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            companyId,
+            source.order_id,
+            row.lineId,
+            String(body.documentId),
+            plan.submissionId,
+            body.documentNumber || null,
+            row.accepted,
+            row.rejected,
+            row.inspection,
+            row.batchNo || "",
+            row.sku || null,
+            row.postingStatus,
+          ],
+        );
+      }
+      for (const row of plan.exceptions) {
+        const source = rows.find((item) => Number(item.id) === Number(row.lineId));
+        await conn.query(
+          `INSERT INTO purchasing_receipt_posts
+             (company_id, order_id, item_id, logistics_doc_id, submission_id, document_number,
+              accepted_qty, rejected_qty, inspection_qty, batch_no, posting_status, exception_code, exception_qty)
+           VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 'needs_attention', ?, ?)`,
+          [
+            companyId,
+            source.order_id,
+            row.lineId,
+            String(body.documentId),
+            plan.submissionId,
+            body.documentNumber || null,
+            row.batchNo || "",
+            row.code,
+            row.attempted,
+          ],
+        );
+      }
+      await conn.commit();
+      res.json({
+        ok: true,
+        duplicate: plan.duplicate,
+        applied: plan.apply,
+        exceptions: plan.exceptions,
+      });
+    } catch (error) {
+      await conn.rollback();
+      if (error && error.code === "ER_DUP_ENTRY") {
+        return res.json({ ok: true, duplicate: true, applied: [], exceptions: [] });
+      }
+      console.error("receipt-post", error.message);
+      res.status(500).json({ error: "Could not record the receipt" });
+    } finally {
+      conn.release();
+    }
+  });
+
+  app.post("/api/internal/purchasing/posting-status", async (req, res) => {
+    if (!internalOk(req)) return res.status(401).json({ error: "Unauthorized" });
+    const documentId = String(req.body?.documentId || "");
+    const lines = Array.isArray(req.body?.lines) ? req.body.lines : [];
+    for (const line of lines) {
+      const status = ["pending", "posted", "needs_attention", "not_applicable"].includes(line.status)
+        ? line.status
+        : "needs_attention";
+      await db.query(
+        `UPDATE purchasing_receipt_posts
+           SET posting_status = ?
+         WHERE logistics_doc_id = ? AND item_id = ? AND exception_code IS NULL`,
+        [status, documentId, Number(line.poLineId)],
+      );
+    }
+    res.json({ ok: true });
+  });
+
+  app.post(
+    "/api/purchasing/:id/invoices",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      try {
+        if (!hasCommercial(req.user)) {
+          return res.status(403).json({ success: false, error: "Commercial data grant is required" });
+        }
+        const order = await orderOr404(req, res);
+        if (!order) return;
+        const supplier = String(req.body.supplier || order.items.find((item) => item.supplier)?.supplier || "").trim();
+        const invoiceNumber = String(req.body.invoiceNumber || "").trim();
+        if (!supplier || !invoiceNumber) {
+          return res.status(400).json({ success: false, error: "Supplier and invoice number are required" });
+        }
+        const total = flow.money(req.body.total);
+        const [dupes] = await db.query(
+          `SELECT id FROM purchasing_invoices
+           WHERE company_id = ? AND supplier = ? AND invoice_number = ?`,
+          [order.company_id, supplier, invoiceNumber],
+        );
+        if (dupes.length) {
+          return res.status(409).json({
+            success: false,
+            error: "Duplicate invoice",
+            invoiceId: dupes[0].id,
+          });
+        }
+        const [ins] = await db.query(
+          `INSERT INTO purchasing_invoices
+             (company_id, order_id, supplier, invoice_number, invoice_date, currency, total, attachment_path, status, created_by_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting_match', ?)`,
+          [
+            order.company_id,
+            order.id,
+            supplier,
+            invoiceNumber,
+            req.body.invoiceDate || null,
+            String(req.body.currency || "IDR").toUpperCase(),
+            total,
+            req.body.attachmentPath || null,
+            req.user.id,
+          ],
+        );
+        for (const raw of req.body.lines || []) {
+          await db.query(
+            `INSERT INTO purchasing_invoice_lines
+               (invoice_id, item_id, quantity, unit, unit_price, discount, tax, freight)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              ins.insertId,
+              Number(raw.itemId),
+              flow.qty(raw.quantity),
+              raw.unit || "pcs",
+              flow.money(raw.unitPrice),
+              flow.money(raw.discount) || 0,
+              flow.money(raw.tax) || 0,
+              flow.money(raw.freight) || 0,
+            ],
+          );
+        }
+        res.json({ success: true, order: present(await decorate(db, await loadOrder(order.id)), req.user) });
+      } catch (error) {
+        if (error && error.code === "ER_DUP_ENTRY") {
+          return res.status(409).json({ success: false, error: "Duplicate invoice" });
+        }
+        console.error("invoice-create", error.message);
+        res.status(500).json({ success: false, error: "Could not save the invoice" });
+      }
+    },
+  );
+
+  app.post(
+    "/api/purchasing/invoices/:invoiceId/match",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      const conn = await db.getConnection();
+      try {
+        if (!hasCommercial(req.user)) {
+          return res.status(403).json({ success: false, error: "Commercial data grant is required" });
+        }
+        await conn.beginTransaction();
+        const [invoices] = await conn.query(
+          `SELECT * FROM purchasing_invoices WHERE id = ? FOR UPDATE`,
+          [req.params.invoiceId],
+        );
+        const invoice = invoices[0];
+        if (!invoice) {
+          await conn.rollback();
+          return res.status(404).json({ success: false, error: "Invoice not found" });
+        }
+        if (!isSuperadmin(req.user) && invoice.company_id !== req.user.company_id) {
+          await conn.rollback();
+          return res.status(403).json({ success: false, error: "Forbidden" });
+        }
+        const [invoiceLines] = await conn.query(
+          `SELECT * FROM purchasing_invoice_lines WHERE invoice_id = ?`,
+          [invoice.id],
+        );
+        const [itemRows] = await conn.query(
+          `SELECT * FROM purchasing_order_items WHERE order_id = ?`,
+          [invoice.order_id],
+        );
+        const [posts] = await conn.query(
+          `SELECT * FROM purchasing_receipt_posts WHERE order_id = ? FOR UPDATE`,
+          [invoice.order_id],
+        );
+        const [alloc] = await conn.query(
+          `SELECT item_id, SUM(quantity) AS qty
+           FROM purchasing_invoice_allocations
+           WHERE invoice_id <> ?
+           GROUP BY item_id`,
+          [invoice.id],
+        );
+        const allocated = new Map(alloc.map((row) => [Number(row.item_id), Number(row.qty)]));
+        let variance = null;
+        const matches = [];
+        for (const invoiceLine of invoiceLines) {
+          const row = itemRows.find((item) => Number(item.id) === Number(invoiceLine.item_id));
+          if (!row) {
+            variance = { code: "line", message: "Invoice line is not on the PO" };
+            break;
+          }
+          const flowLine = toFlowLine(row, posts);
+          flowLine.allocatedQty = allocated.get(flowLine.id) || 0;
+          const decision = flow.planMatch(flowLine, {
+            quantity: invoiceLine.quantity,
+            unitPrice: invoiceLine.unit_price,
+            currency: invoice.currency,
+            tax: invoiceLine.tax,
+            discount: invoiceLine.discount,
+            freight: invoiceLine.freight,
+          });
+          if (!decision.ok) {
+            variance = decision;
+            break;
+          }
+          matches.push({ itemId: flowLine.id, quantity: decision.billed });
+        }
+        if (variance && !req.body.acceptVariance) {
+          await conn.query(
+            `UPDATE purchasing_invoices SET status = 'variance', variance_json = ? WHERE id = ?`,
+            [JSON.stringify({ code: variance.code, message: variance.message || variance.code }), invoice.id],
+          );
+          await conn.commit();
+          return res.status(409).json({ success: false, error: "Invoice difference", variance });
+        }
+        if (variance && req.body.acceptVariance) {
+          const reason = String(req.body.reason || "").trim();
+          if (!reason) {
+            await conn.rollback();
+            return res.status(400).json({ success: false, error: "A reason is required to accept a variance" });
+          }
+        }
+        await conn.query(`DELETE FROM purchasing_invoice_allocations WHERE invoice_id = ?`, [invoice.id]);
+        for (const match of matches) {
+          await conn.query(
+            `INSERT INTO purchasing_invoice_allocations (invoice_id, item_id, quantity) VALUES (?, ?, ?)`,
+            [invoice.id, match.itemId, match.quantity],
+          );
+        }
+        await conn.query(
+          `UPDATE purchasing_invoices
+             SET status = 'matched', matched_by_id = ?, matched_at = NOW(), variance_reason = ?
+           WHERE id = ?`,
+          [req.user.id, variance ? String(req.body.reason || "") : null, invoice.id],
+        );
+        await conn.commit();
+        res.json({ success: true, order: present(await decorate(db, await loadOrder(invoice.order_id)), req.user) });
+      } catch (error) {
+        await conn.rollback();
+        console.error("invoice-match", error.message);
+        res.status(500).json({ success: false, error: "Could not match the invoice" });
+      } finally {
+        conn.release();
+      }
+    },
+  );
+
+  app.get(
+    "/api/purchasing/invoices/:invoiceId/file",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      if (!hasCommercial(req.user)) return res.status(403).json({ success: false, error: "Forbidden" });
+      const [rows] = await db.query(
+        `SELECT attachment_path, company_id FROM purchasing_invoices WHERE id = ?`,
+        [req.params.invoiceId],
+      );
+      const row = rows[0];
+      if (!row?.attachment_path) return res.status(404).json({ success: false, error: "Not found" });
+      if (!isSuperadmin(req.user) && row.company_id !== req.user.company_id) {
+        return res.status(403).json({ success: false, error: "Forbidden" });
+      }
+      const filePath = path.join(invoiceDir, path.basename(row.attachment_path));
+      if (!filePath.startsWith(invoiceDir) || !fs.existsSync(filePath)) {
+        return res.status(404).json({ success: false, error: "Not found" });
+      }
+      res.sendFile(filePath);
+    },
+  );
+
+  app.post(
+    "/api/purchasing/invoices/upload",
+    authenticateToken,
+    requireCompanyUser,
+    upload.single("file"),
+    async (req, res) => {
+      if (!hasCommercial(req.user)) return res.status(403).json({ success: false, error: "Forbidden" });
+      if (!req.file) return res.status(400).json({ success: false, error: "File is required" });
+      res.json({ success: true, attachmentPath: req.file.filename });
+    },
+  );
+
+  app.post(
+    "/api/users/:id/purchasing-commercial",
+    authenticateToken,
+    async (req, res) => {
+      if (!isSuperadmin(req.user)) return res.status(403).json({ success: false, error: "Forbidden" });
+      await db.query(`UPDATE users SET purchasing_commercial = ? WHERE id = ?`, [
+        req.body.enabled ? 1 : 0,
+        req.params.id,
+      ]);
+      res.json({ success: true });
+    },
+  );
+
+  return { decorate, present, hasCommercial, toFlowLine };
+}
+
+module.exports = { registerPurchaseWorkflow, hasCommercial, present };

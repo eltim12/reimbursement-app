@@ -5,6 +5,7 @@
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const { searchPlatformUsers } = require("../utils/platformUsers");
+const { registerPurchaseWorkflow } = require("./purchaseWorkflow");
 
 module.exports = function registerPurchasingRoutes({
   app,
@@ -17,6 +18,7 @@ module.exports = function registerPurchasingRoutes({
   isFinance,
   isStakeholder,
 }) {
+  let workflow;
   const ITEM_STATUSES = [
     "pending",
     "approved",
@@ -86,6 +88,9 @@ module.exports = function registerPurchasingRoutes({
     received_note: row.received_note || "",
     received_at: row.received_at || null,
     sort_order: Number(row.sort_order) || 0,
+    fulfillment_type: row.fulfillment_type || "inventory",
+    workflow_linked: Number(row.workflow_linked) === 1 ? 1 : 0,
+    stock_sku: row.stock_sku || "",
   });
 
   const mapOrder = (row, items = []) => {
@@ -641,13 +646,15 @@ module.exports = function registerPurchasingRoutes({
         const orders = [];
         for (const row of rows) {
           const items = await loadItems(row.id);
-          orders.push(mapOrder(row, items));
+          const mapped = await workflow.decorate(db, mapOrder(row, items));
+          orders.push(workflow.present(mapped, req.user));
         }
 
         res.json({
           success: true,
           companyId: scope.companyId,
           canFullEdit: canFullEditPurchasing(req.user),
+          canCommercial: workflow.hasCommercial(req.user),
           orders,
           requests: orders,
         });
@@ -677,7 +684,11 @@ module.exports = function registerPurchasingRoutes({
         ) {
           return res.status(403).json({ success: false, error: "Forbidden" });
         }
-        res.json({ success: true, order });
+        res.json({
+          success: true,
+          order: workflow.present(await workflow.decorate(db, order), req.user),
+          canCommercial: workflow.hasCommercial(req.user),
+        });
       } catch (error) {
         console.error("Error loading purchasing:", error);
         res.status(500).json({ success: false, error: error.message });
@@ -749,7 +760,10 @@ module.exports = function registerPurchasingRoutes({
 
         await upsertOrderItems(result.insertId, normalized.items);
 
-        const order = await loadOrder(result.insertId);
+        const order = workflow.present(
+          await workflow.decorate(db, await loadOrder(result.insertId)),
+          req.user,
+        );
         res.json({ success: true, order, request: order });
       } catch (error) {
         console.error("Error creating purchasing:", error);
@@ -866,6 +880,31 @@ module.exports = function registerPurchasingRoutes({
 
         // Status updates (full edit only)
         if (fullEdit) {
+          const linkedInventory = (existing.items || []).filter(
+            (item) => Number(item.workflow_linked) === 1 && item.fulfillment_type !== "service",
+          );
+          if (req.body.status === "received" && linkedInventory.length) {
+            return res.status(400).json({
+              success: false,
+              error: "Linked PO lines are received in Logistics",
+            });
+          }
+          if (req.body.statusScope === "items" && Array.isArray(req.body.itemStatuses)) {
+            for (const row of req.body.itemStatuses) {
+              const prev = existing.items.find((item) => item.id === Number(row.id));
+              if (
+                row.status === "received" &&
+                prev &&
+                Number(prev.workflow_linked) === 1 &&
+                prev.fulfillment_type !== "service"
+              ) {
+                return res.status(400).json({
+                  success: false,
+                  error: "Linked PO lines are received in Logistics",
+                });
+              }
+            }
+          }
           const scopeMode =
             req.body.statusScope === "items" ? "items" : "order";
 
@@ -999,7 +1038,10 @@ module.exports = function registerPurchasingRoutes({
           ],
         );
 
-        const order = await loadOrder(existing.id);
+        const order = workflow.present(
+          await workflow.decorate(db, await loadOrder(existing.id)),
+          req.user,
+        );
         res.json({ success: true, order, request: order });
       } catch (error) {
         console.error("Error updating purchasing:", error);
@@ -1054,4 +1096,14 @@ module.exports = function registerPurchasingRoutes({
       }
     },
   );
+
+  workflow = registerPurchaseWorkflow({
+    app,
+    db,
+    authenticateToken,
+    requireCompanyUser,
+    isSuperadmin,
+    canFullEditPurchasing,
+    loadOrder,
+  });
 };

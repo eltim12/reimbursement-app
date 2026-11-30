@@ -424,6 +424,155 @@ const canEditRow = (row) => {
 };
 
 const canManageStatus = computed(() => canFullEdit.value);
+const canCommercial = ref(false);
+const placeSupplier = ref("");
+const placeDestination = ref("WHTB");
+const placingOrder = ref(false);
+
+const orderStatusChoices = computed(() => {
+  const linked = (detailItem.value?.items || []).some(
+    (item) => Number(item.workflow_linked) === 1 && item.fulfillment_type !== "service",
+  );
+  return linked
+    ? itemStatusItems.value.filter((item) => item.value !== "received")
+    : itemStatusItems.value;
+});
+
+const choicesForItem = (row) => {
+  if (Number(row?.workflow_linked) === 1 && row?.fulfillment_type !== "service") {
+    return itemStatusItems.value.filter((item) => item.value !== "received");
+  }
+  return itemStatusItems.value;
+};
+
+const workflowLabel = (value) => {
+  const keys = {
+    ordered: "statusOrdered",
+    partial: "deliveryPartial",
+    received: "statusReceived",
+    pending: "stockPending",
+    posted: "stockPosted",
+    needs_attention: "stockAttention",
+    not_applicable: "stockNA",
+    waiting_invoice: "invoiceWaiting",
+    waiting_match: "invoiceMatch",
+    variance: "invoiceVariance",
+    matched: "invoiceMatched",
+    approved: "statusApproved",
+  };
+  return keys[value] ? t(keys[value]) : value || "—";
+};
+
+const invoiceItemChoices = computed(() =>
+  (detailItem.value?.items || []).map((item) => ({
+    value: String(item.id),
+    label: displayLocalized(item.item_name),
+  })),
+);
+
+const invoiceDraft = ref({
+  number: "",
+  date: "",
+  total: "",
+  itemId: "",
+  quantity: "",
+  unitPrice: "",
+});
+const savingInvoice = ref(false);
+const matchingInvoiceId = ref(null);
+const varianceReason = ref("");
+
+const saveInvoice = async () => {
+  if (!detailItem.value || !canCommercial.value) return;
+  savingInvoice.value = true;
+  try {
+    const line = (detailItem.value.items || []).find(
+      (item) => String(item.id) === String(invoiceDraft.value.itemId),
+    );
+    const response = await api.createPurchaseInvoice(detailItem.value.id, {
+      supplier: placeSupplier.value || line?.supplier || detailItem.value.items?.[0]?.supplier,
+      invoiceNumber: invoiceDraft.value.number,
+      invoiceDate: invoiceDraft.value.date || null,
+      total: invoiceDraft.value.total === "" ? null : Number(invoiceDraft.value.total),
+      currency: "IDR",
+      lines: line
+        ? [
+            {
+              itemId: line.id,
+              quantity: Number(invoiceDraft.value.quantity),
+              unit: line.unit,
+              unitPrice:
+                invoiceDraft.value.unitPrice === "" ? null : Number(invoiceDraft.value.unitPrice),
+            },
+          ]
+        : [],
+    });
+    if (response.success) {
+      detailItem.value = response.order;
+      invoiceDraft.value = { number: "", date: "", total: "", itemId: "", quantity: "", unitPrice: "" };
+      showToast(t("saveInvoice"), "success");
+    }
+  } catch (error) {
+    showToast(error.response?.data?.error || t("failedToLoadPurchasing"), "error");
+  } finally {
+    savingInvoice.value = false;
+  }
+};
+
+const matchInvoice = async (invoiceId, acceptVariance) => {
+  if (!detailItem.value) return;
+  matchingInvoiceId.value = invoiceId;
+  try {
+    const response = await api.matchPurchaseInvoice(invoiceId, {
+      acceptVariance,
+      reason: varianceReason.value,
+    });
+    if (response.success) {
+      detailItem.value = response.order;
+      varianceReason.value = "";
+      showToast(t("matchInvoice"), "success");
+    }
+  } catch (error) {
+    const variance = error.response?.data?.variance;
+    showToast(
+      variance?.message || error.response?.data?.error || t("invoiceVariance"),
+      "error",
+    );
+  } finally {
+    matchingInvoiceId.value = null;
+  }
+};
+
+const placeLinkedOrder = async () => {
+  if (!detailItem.value) return;
+  const lines = (detailItem.value.items || [])
+    .filter((item) => item.status === "approved")
+    .map((item) => ({
+      id: item.id,
+      orderedQty: Number(item.quantity),
+      fulfillment: item.fulfillment_type || "inventory",
+      sku: item.stock_sku || undefined,
+      unit: item.unit,
+    }));
+  if (!lines.length) return;
+  placingOrder.value = true;
+  try {
+    const response = await api.placePurchaseOrder(detailItem.value.id, {
+      supplier: placeSupplier.value,
+      destination: placeDestination.value,
+      lines,
+    });
+    if (response.success) {
+      detailItem.value = response.order;
+      showToast(t("placeOrder"), "success");
+      await load();
+    }
+  } catch (error) {
+    showToast(error.response?.data?.error || t("failedToLoadPurchasing"), "error");
+  } finally {
+    placingOrder.value = false;
+  }
+};
 
 const sortedRows = computed(() => {
   const rows = [...orders.value];
@@ -533,6 +682,7 @@ const load = async () => {
     const response = await api.getPurchasing(params);
     if (response.success) {
       orders.value = response.orders || response.requests || [];
+      canCommercial.value = !!response.canCommercial;
       hydrateOrderNoteLabels(orders.value);
     }
   } catch (error) {
@@ -1971,6 +2121,70 @@ onMounted(async () => {
         </div>
       </div>
 
+      <div v-if="detailItem?.workflow_linked || detailItem?.delivery_status" class="space-y-3 rounded-lg border border-neutral-200 p-3 text-sm">
+        <p>{{ t("purchasingStatus") }}: {{ workflowLabel(detailItem.delivery_status || detailItem.status) }}</p>
+        <p>{{ workflowLabel(detailItem.stock_status) }}</p>
+        <p v-if="canCommercial">{{ t("invoiceWaiting") }}: {{ workflowLabel(detailItem.invoice_status) }}</p>
+        <div v-if="detailItem.receipts?.length" class="space-y-1">
+          <p class="font-medium text-neutral-900">{{ t("receiptDocs") }}</p>
+          <p v-for="receipt in detailItem.receipts" :key="receipt.id" class="text-neutral-700">
+            {{ receipt.document_number || receipt.document_id }} · {{ receipt.accepted_qty }}
+            <span v-if="receipt.exception_code"> · {{ receipt.exception_code }}</span>
+            · {{ workflowLabel(receipt.posting_status) }}
+          </p>
+        </div>
+        <div v-if="canCommercial" class="space-y-2 border-t border-neutral-200 pt-3">
+          <div v-for="invoice in detailItem.invoices || []" :key="invoice.id" class="space-y-2 rounded-md bg-neutral-50 p-2">
+            <p>{{ invoice.invoice_number }} · {{ workflowLabel(invoice.status) }}</p>
+            <div class="flex flex-col gap-2 sm:flex-row">
+              <Input v-model="varianceReason" :placeholder="t('varianceReason')" class="h-11" />
+              <Button class="h-11" :loading="matchingInvoiceId === invoice.id" @click="matchInvoice(invoice.id, false)">
+                {{ t("matchInvoice") }}
+              </Button>
+              <Button variant="outline" class="h-11" :loading="matchingInvoiceId === invoice.id" @click="matchInvoice(invoice.id, true)">
+                {{ t("acceptVariance") }}
+              </Button>
+            </div>
+          </div>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <Input v-model="invoiceDraft.number" :placeholder="t('invoiceNumber')" class="h-11" />
+            <Input v-model="invoiceDraft.date" type="date" :placeholder="t('invoiceDate')" class="h-11" />
+            <Input v-model="invoiceDraft.total" inputmode="decimal" :placeholder="t('invoiceTotal')" class="h-11" />
+            <Select
+              :model-value="invoiceDraft.itemId"
+              :items="invoiceItemChoices"
+              @update:model-value="(value) => { invoiceDraft.itemId = value; }"
+            >
+              <SelectTrigger class="h-11 w-full">
+                <SelectValue :placeholder="t('items')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectItem v-for="item in invoiceItemChoices" :key="item.value" :value="item.value">
+                    {{ item.label }}
+                  </SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <Input v-model="invoiceDraft.quantity" inputmode="decimal" :placeholder="t('quantity')" class="h-11" />
+            <Input v-model="invoiceDraft.unitPrice" inputmode="decimal" :placeholder="t('unitPrice')" class="h-11" />
+            <Button class="h-11 sm:col-span-2" :loading="savingInvoice" @click="saveInvoice">
+              {{ t("saveInvoice") }}
+            </Button>
+          </div>
+        </div>
+      </div>
+      <div
+        v-if="canFullEdit && detailItem?.items?.some((item) => item.status === 'approved')"
+        class="grid gap-2 sm:grid-cols-2"
+      >
+        <Input v-model="placeSupplier" :placeholder="t('supplier')" class="h-11" />
+        <Input v-model="placeDestination" :placeholder="t('destination')" class="h-11" />
+        <Button class="h-11 sm:col-span-2" :loading="placingOrder" @click="placeLinkedOrder">
+          {{ t("placeOrder") }}
+        </Button>
+      </div>
+
       <template #actions>
         <Button
           variant="outline"
@@ -2058,14 +2272,14 @@ onMounted(async () => {
             <Label>{{ t("purchasingStatus") }}</Label>
             <Select
               :model-value="detailStatus"
-              :items="itemStatusItems"
+              :items="orderStatusChoices"
               @update:model-value="(v) => (detailStatus = v)"
             >
               <SelectTrigger class="h-11"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem
-                    v-for="item in itemStatusItems"
+                    v-for="item in orderStatusChoices"
                     :key="item.value"
                     :value="item.value"
                   >
@@ -2116,14 +2330,14 @@ onMounted(async () => {
                 <Label>{{ t("purchasingStatus") }}</Label>
                 <Select
                   :model-value="row.status"
-                  :items="itemStatusItems"
+                  :items="choicesForItem(row)"
                   @update:model-value="(v) => (row.status = v)"
                 >
                   <SelectTrigger class="h-11"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectGroup>
                       <SelectItem
-                        v-for="opt in itemStatusItems"
+                        v-for="opt in choicesForItem(row)"
                         :key="opt.value"
                         :value="opt.value"
                       >

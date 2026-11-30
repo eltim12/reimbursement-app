@@ -333,4 +333,19 @@ export default {
     const response = await api.delete(`/purchasing/${id}`);
     return response.data;
   },
+
+  async placePurchaseOrder(id, data) {
+    const response = await api.post(`/purchasing/${id}/place-order`, data);
+    return response.data;
+  },
+
+  async createPurchaseInvoice(id, data) {
+    const response = await api.post(`/purchasing/${id}/invoices`, data);
+    return response.data;
+  },
+
+  async matchPurchaseInvoice(invoiceId, data) {
+    const response = await api.post(`/purchasing/invoices/${invoiceId}/match`, data);
+    return response.data;
+  },
 };

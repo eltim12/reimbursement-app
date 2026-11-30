@@ -574,6 +574,132 @@ async function migrate(existingDb = null) {
       }
     }
 
+    if (!(await columnExists(db, "users", "purchasing_commercial"))) {
+      await db.query(
+        "ALTER TABLE users ADD COLUMN purchasing_commercial TINYINT NOT NULL DEFAULT 0 AFTER purchasing_editor",
+      );
+      console.log("✓ users.purchasing_commercial");
+    }
+
+    const itemColumns = [
+      ["fulfillment_type", "VARCHAR(20) NOT NULL DEFAULT 'inventory'"],
+      ["stock_sku", "VARCHAR(80) NULL"],
+      ["agreed_unit_price", "DECIMAL(18,4) NULL"],
+      ["price_currency", "CHAR(3) NOT NULL DEFAULT 'IDR'"],
+      ["ordered_qty", "DECIMAL(12,3) NULL"],
+      ["ordered_at", "DATETIME NULL"],
+      ["ordered_by_id", "INT NULL"],
+      ["expected_delivery", "DATE NULL"],
+      ["cancelled_qty", "DECIMAL(12,3) NOT NULL DEFAULT 0"],
+      ["cancel_reason", "VARCHAR(500) NULL"],
+      ["workflow_linked", "TINYINT NOT NULL DEFAULT 0"],
+      ["destination_site", "VARCHAR(160) NULL"],
+    ];
+    for (const [name, definition] of itemColumns) {
+      if (!(await columnExists(db, "purchasing_order_items", name))) {
+        await db.query(
+          `ALTER TABLE purchasing_order_items ADD COLUMN ${name} ${definition}`,
+        );
+      }
+    }
+    if (!(await columnExists(db, "purchasing_orders", "destination_site"))) {
+      await db.query(
+        "ALTER TABLE purchasing_orders ADD COLUMN destination_site VARCHAR(160) NULL",
+      );
+    }
+    if (!(await columnExists(db, "purchasing_orders", "expected_delivery"))) {
+      await db.query(
+        "ALTER TABLE purchasing_orders ADD COLUMN expected_delivery DATE NULL",
+      );
+    }
+    if (!(await columnExists(db, "purchasing_orders", "closed_at"))) {
+      await db.query("ALTER TABLE purchasing_orders ADD COLUMN closed_at DATETIME NULL");
+      await db.query("ALTER TABLE purchasing_orders ADD COLUMN closed_by_id INT NULL");
+      await db.query("ALTER TABLE purchasing_orders ADD COLUMN close_reason VARCHAR(500) NULL");
+    }
+
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS purchasing_line_revisions (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        order_id INT NOT NULL,
+        item_id INT NOT NULL,
+        actor_id INT NULL,
+        reason VARCHAR(255) NOT NULL,
+        change_json TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_plr_order (order_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS purchasing_receipt_posts (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        company_id INT NOT NULL,
+        order_id INT NOT NULL,
+        item_id INT NOT NULL,
+        logistics_doc_id VARCHAR(80) NOT NULL,
+        submission_id VARCHAR(80) NOT NULL,
+        document_number VARCHAR(80) NULL,
+        accepted_qty DECIMAL(12,3) NOT NULL DEFAULT 0,
+        rejected_qty DECIMAL(12,3) NOT NULL DEFAULT 0,
+        inspection_qty DECIMAL(12,3) NOT NULL DEFAULT 0,
+        batch_no VARCHAR(80) NOT NULL DEFAULT '',
+        sku VARCHAR(80) NULL,
+        posting_status VARCHAR(32) NOT NULL DEFAULT 'pending',
+        exception_code VARCHAR(40) NULL,
+        exception_qty DECIMAL(12,3) NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_receipt_post (submission_id, item_id, batch_no),
+        INDEX idx_receipt_order (order_id),
+        INDEX idx_receipt_doc (logistics_doc_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS purchasing_invoices (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        company_id INT NOT NULL,
+        order_id INT NOT NULL,
+        supplier VARCHAR(255) NOT NULL,
+        invoice_number VARCHAR(80) NOT NULL,
+        invoice_date DATE NULL,
+        currency CHAR(3) NOT NULL DEFAULT 'IDR',
+        total DECIMAL(18,4) NULL,
+        attachment_path VARCHAR(255) NULL,
+        status VARCHAR(32) NOT NULL DEFAULT 'waiting_match',
+        variance_json TEXT NULL,
+        variance_reason VARCHAR(500) NULL,
+        created_by_id INT NULL,
+        matched_by_id INT NULL,
+        matched_at DATETIME NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_invoice_supplier (company_id, supplier, invoice_number),
+        INDEX idx_invoice_order (order_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS purchasing_invoice_lines (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        invoice_id INT NOT NULL,
+        item_id INT NOT NULL,
+        quantity DECIMAL(12,3) NOT NULL,
+        unit VARCHAR(40) NOT NULL DEFAULT 'pcs',
+        unit_price DECIMAL(18,4) NULL,
+        discount DECIMAL(18,4) NOT NULL DEFAULT 0,
+        tax DECIMAL(18,4) NOT NULL DEFAULT 0,
+        freight DECIMAL(18,4) NOT NULL DEFAULT 0,
+        INDEX idx_inv_line (invoice_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS purchasing_invoice_allocations (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        invoice_id INT NOT NULL,
+        item_id INT NOT NULL,
+        quantity DECIMAL(12,3) NOT NULL,
+        UNIQUE KEY uq_inv_alloc (invoice_id, item_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    console.log("✓ purchasing workflow tables");
+
     const required = [
       "companies",
       "users",
