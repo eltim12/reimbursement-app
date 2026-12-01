@@ -45,7 +45,11 @@ import {
   translateToLocale,
 } from "@/utils/translator";
 import { exportPurchaseOrderPdf } from "@/utils/purchaseOrderPdf";
-import { getUnitLabel, purchasingUnitItems } from "@/utils/units";
+import {
+  getUnitLabel,
+  matchPurchasingUnit,
+  purchasingUnitItems,
+} from "@/utils/units";
 import { cn } from "@/lib/utils";
 
 const { t, locale } = useI18n();
@@ -123,6 +127,7 @@ const showDetailModal = ref(false);
 const showDeleteModal = ref(false);
 const showFilterModal = ref(false);
 const editingId = ref(null);
+const editingCategory = ref("");
 const detailItem = ref(null);
 const detailReceipts = computed(() => {
   const order = detailItem.value;
@@ -157,13 +162,14 @@ function emptyItem() {
     pictureFile: null,
     existingPicture: [],
     picture: null,
-    category: "office",
+    stock_sku: "",
     supplier: "",
   };
 }
 
 function emptyForm() {
   return {
+    category: "",
     requestor_id: "",
     urgency: "medium",
     status: "pending",
@@ -663,6 +669,120 @@ const loadColleagues = async (search = "") => {
   }
 };
 
+/** Warehouse items for the barang detail picker (photo, unit, spec, stock vs minimum). */
+const stockOptions = ref([]);
+const stockLoading = ref(false);
+const stockAvailable = ref(true);
+const stockCache = ref({});
+const stockPhotoBusy = ref(false);
+
+const bilingualPair = (idText, zhText) => {
+  const a = String(idText || "").trim();
+  const b = String(zhText || "").trim();
+  if (a && b && a.toLowerCase() !== b.toLowerCase()) return `${a} / ${b}`;
+  return a || b;
+};
+
+const stockName = (s) =>
+  locale.value === "zh" ? s.name_zh || s.name_id : s.name_id;
+
+const stockLabel = (s) =>
+  `${s.sku} · ${stockName(s)} · ${t("stockOnHand")} ${s.stock}/${s.min_stock}`;
+
+const stockComboItems = computed(() => {
+  const seen = new Set();
+  const list = [];
+  const add = (s) => {
+    if (!s || seen.has(s.sku)) return;
+    seen.add(s.sku);
+    list.push({ value: s.sku, label: stockLabel(s) });
+  };
+  for (const row of form.value.items) {
+    if (row.stock_sku) add(stockCache.value[row.stock_sku]);
+  }
+  stockOptions.value.forEach(add);
+  return list;
+});
+
+const stockFor = (item) =>
+  item.stock_sku ? stockCache.value[item.stock_sku] || null : null;
+
+const stockLevelText = (s) => {
+  if (s.stock_level === "low") return t("stockLevelLow");
+  if (s.stock_level === "near") return t("stockLevelNear");
+  return s.min_stock > 0 ? t("stockLevelOk") : t("stockLevelNoMin");
+};
+
+const stockLevelClass = (s) =>
+  s.stock_level === "low"
+    ? "border-red-200 bg-red-50 text-red-800"
+    : s.stock_level === "near"
+      ? "border-amber-200 bg-amber-50 text-amber-900"
+      : "border-emerald-200 bg-emerald-50 text-emerald-900";
+
+const loadStockItems = async (search = "") => {
+  try {
+    stockLoading.value = true;
+    const params = {};
+    if (isSuperadmin.value && companyFilter.value) {
+      params.companyId = companyFilter.value;
+    }
+    if (search) params.search = search;
+    const response = await api.getPurchasingStockItems(params);
+    if (response.success) {
+      stockAvailable.value = response.available !== false;
+      stockOptions.value = response.items || [];
+      for (const s of stockOptions.value) stockCache.value[s.sku] = s;
+    }
+  } catch {
+    stockAvailable.value = false;
+    stockOptions.value = [];
+  } finally {
+    stockLoading.value = false;
+  }
+};
+
+/** Fill name, unit, spec note, supplier, and picture from the chosen warehouse item. */
+const pickStockItem = async (item, sku) => {
+  if (!sku) {
+    item.stock_sku = "";
+    return;
+  }
+  const found = stockCache.value[sku];
+  if (!found) return;
+  item.stock_sku = sku;
+  item.item_name = bilingualPair(found.name_id, found.name_zh);
+  item.unit = matchPurchasingUnit(found.unit, found.unit_zh);
+  const spec = bilingualPair(found.description, found.description_zh);
+  if (spec) item.note = spec;
+  if (found.last_supplier) item.supplier = found.last_supplier;
+  if (found.photo_url) {
+    stockPhotoBusy.value = true;
+    try {
+      const copied = await api.copyPurchasingStockPhoto(found.photo_url);
+      if (!copied.success || !copied.url) throw new Error("photo");
+      item.pictureFile = null;
+      item.picture = copied.url;
+      item.existingPicture = [{ url: getImageUrl(copied.url) }];
+    } catch {
+      showToast(t("stockPhotoFailed"), "error");
+    } finally {
+      stockPhotoBusy.value = false;
+    }
+  }
+};
+
+/** Load stock details for items already linked on an order being edited. */
+const hydrateStockInfo = async () => {
+  const skus = [
+    ...new Set(form.value.items.map((i) => i.stock_sku).filter(Boolean)),
+  ];
+  for (const sku of skus) {
+    if (stockCache.value[sku]) continue;
+    await loadStockItems(sku);
+  }
+};
+
 const load = async () => {
   try {
     loading.value = true;
@@ -728,10 +848,12 @@ const removeItemRow = (index) => {
 const openCreate = async () => {
   formMode.value = "create";
   editingId.value = null;
+  editingCategory.value = "";
   form.value = emptyForm();
   existingReceivedProof.value = [];
   await loadColleagues();
   showFormModal.value = true;
+  void loadStockItems();
 };
 
 const openEdit = async (row) => {
@@ -741,6 +863,7 @@ const openEdit = async (row) => {
   }
   formMode.value = "edit";
   editingId.value = row.id;
+  editingCategory.value = row.category || "";
   await loadColleagues(
     row.requestor_name || row.requestor_email || "",
   );
@@ -768,6 +891,7 @@ const openEdit = async (row) => {
     }
   }
   form.value = {
+    category: row.category === "mixed" ? "" : row.category || "",
     requestor_id: requestorKey,
     urgency: row.urgency,
     status: row.status,
@@ -783,7 +907,7 @@ const openEdit = async (row) => {
         ? [{ url: getImageUrl(item.picture) }]
         : [],
       picture: item.picture || null,
-      category: item.category || "office",
+      stock_sku: item.stock_sku || "",
       supplier: item.supplier || "",
     })),
     received_note: row.received_note || "",
@@ -795,6 +919,7 @@ const openEdit = async (row) => {
     : [];
   showDetailModal.value = false;
   showFormModal.value = true;
+  void loadStockItems().then(hydrateStockInfo);
 };
 
 const initDetailItemStatuses = (row) => {
@@ -991,6 +1116,10 @@ const askDelete = (row) => {
 
 const save = async () => {
   const items = form.value.items || [];
+  if (!["office", "production"].includes(form.value.category)) {
+    showToast(t("purchasingCategoryRequired"), "error");
+    return;
+  }
   if (!items.length) {
     showToast(t("atLeastOneItem"), "error");
     return;
@@ -1054,13 +1183,14 @@ const save = async () => {
         unit: item.unit || "pcs",
         note,
         picture,
-        category: item.category || "office",
+        stock_sku: item.stock_sku || "",
         supplier: String(item.supplier || "").trim(),
       });
     }
     translating.value = false;
 
     const payload = {
+      category: form.value.category,
       urgency: form.value.urgency,
       note: orderNote,
       items: payloadItems,
@@ -1741,6 +1871,48 @@ onMounted(async () => {
     >
       <div class="space-y-5">
         <div class="space-y-2">
+          <Label>
+            {{ t("purchasingCategoryTop") }}
+            <span class="text-red-600">*</span>
+          </Label>
+          <Select
+            :model-value="form.category"
+            :items="categoryItems"
+            :disabled="
+              formMode === 'edit' &&
+              ['office', 'production'].includes(editingCategory)
+            "
+            @update:model-value="(v) => (form.category = v)"
+          >
+            <SelectTrigger
+              class="h-11"
+              :aria-invalid="form.category ? undefined : 'true'"
+            >
+              <SelectValue :placeholder="t('purchasingCategoryPlaceholder')" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                <SelectItem
+                  v-for="opt in categoryItems"
+                  :key="opt.value"
+                  :value="opt.value"
+                >
+                  {{ opt.label }}
+                </SelectItem>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          <p class="text-xs text-neutral-500">
+            {{
+              formMode === "edit" &&
+              ["office", "production"].includes(editingCategory)
+                ? t("purchasingCategoryLocked")
+                : t("purchasingCategoryHint")
+            }}
+          </p>
+        </div>
+
+        <div class="space-y-2">
           <Label>{{ t("requestor") }}</Label>
           <Combobox
             :model-value="form.requestor_id"
@@ -1827,6 +1999,50 @@ onMounted(async () => {
             </div>
 
             <div class="space-y-2">
+              <Label>{{ t("stockItemLabel") }}</Label>
+              <Combobox
+                :model-value="item.stock_sku || null"
+                :items="stockComboItems"
+                :placeholder="t('stockItemPlaceholder')"
+                :search-placeholder="t('stockItemSearch')"
+                :empty-text="t('stockItemEmpty')"
+                :loading="stockLoading"
+                :disabled="stockPhotoBusy"
+                show-clear
+                remote
+                @update:model-value="(v) => pickStockItem(item, v)"
+                @search="(q) => loadStockItems(q)"
+              />
+              <div
+                v-if="stockFor(item)"
+                :class="
+                  cn(
+                    'rounded-lg border px-3 py-2 text-xs leading-relaxed',
+                    stockLevelClass(stockFor(item)),
+                  )
+                "
+                role="status"
+              >
+                <div class="font-medium">
+                  {{ t("stockOnHand") }}:
+                  <span class="font-mono">{{ stockFor(item).stock }}</span>
+                  · {{ t("stockMinimum") }}:
+                  <span class="font-mono">{{ stockFor(item).min_stock }}</span>
+                </div>
+                <div>{{ stockLevelText(stockFor(item)) }}</div>
+              </div>
+              <p
+                v-else-if="!stockAvailable"
+                class="text-xs text-amber-700"
+              >
+                {{ t("stockItemUnavailable") }}
+              </p>
+              <p v-else class="text-xs text-neutral-500">
+                {{ t("stockItemHint") }}
+              </p>
+            </div>
+
+            <div class="space-y-2">
               <Label>{{ t("itemName") }}</Label>
               <textarea
                 v-model="item.item_name"
@@ -1840,7 +2056,7 @@ onMounted(async () => {
               />
             </div>
 
-            <div class="grid gap-3 sm:grid-cols-3">
+            <div class="grid gap-3 sm:grid-cols-2">
               <div class="space-y-2">
                 <Label>{{ t("quantity") }}</Label>
                 <Input
@@ -1862,27 +2078,6 @@ onMounted(async () => {
                   :empty-text="t('noUnitResults')"
                   @update:model-value="(v) => (item.unit = v)"
                 />
-              </div>
-              <div class="space-y-2">
-                <Label>{{ t("purchasingCategory") }}</Label>
-                <Select
-                  :model-value="item.category"
-                  :items="categoryItems"
-                  @update:model-value="(v) => (item.category = v)"
-                >
-                  <SelectTrigger class="h-11"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem
-                        v-for="opt in categoryItems"
-                        :key="opt.value"
-                        :value="opt.value"
-                      >
-                        {{ opt.label }}
-                      </SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
               </div>
             </div>
 
@@ -1934,6 +2129,7 @@ onMounted(async () => {
         <Button
           class="h-11 w-full"
           :loading="saving || translating"
+          :disabled="stockPhotoBusy"
           @click="save"
         >
           {{ t("save") }}
@@ -1956,6 +2152,9 @@ onMounted(async () => {
           </Badge>
           <Badge :class="urgencyBadgeClass(detailItem.urgency)">
             {{ labelUrgency(detailItem.urgency) }}
+          </Badge>
+          <Badge v-if="detailItem.category" variant="outline">
+            {{ detailItem.category === "mixed" ? t("purchasingCatMixed") : labelCategory(detailItem.category) }}
           </Badge>
           <span class="font-mono text-sm text-neutral-600">
             {{ detailItem.po_code }}
@@ -2025,7 +2224,10 @@ onMounted(async () => {
                     <div class="font-medium">
                       {{ displayLocalized(item.item_name) }}
                     </div>
-                    <div class="text-xs text-neutral-500">
+                    <div
+                      v-if="detailItem.category === 'mixed'"
+                      class="text-xs text-neutral-500"
+                    >
                       {{ labelCategory(item.category) }}
                     </div>
                     <div

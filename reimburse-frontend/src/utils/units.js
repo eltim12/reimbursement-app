@@ -45,3 +45,26 @@ export function purchasingUnitItems(locale = "en") {
     zh: u.zh,
   }));
 }
+
+/**
+ * Map a warehouse unit name (Indonesian or Chinese) onto a purchasing unit value.
+ * Falls back to the warehouse name so nothing is silently replaced.
+ */
+export function matchPurchasingUnit(...names) {
+  const wanted = names
+    .map((name) => String(name || "").trim().toLowerCase())
+    .filter(Boolean);
+  for (const name of wanted) {
+    const match = PURCHASING_UNITS.find(
+      (u) =>
+        u.value.toLowerCase() === name ||
+        u.zh === name ||
+        u.id
+          .toLowerCase()
+          .split("/")
+          .some((part) => part.trim() === name),
+    );
+    if (match) return match.value;
+  }
+  return String(names.find((name) => String(name || "").trim()) || "pcs").trim();
+}

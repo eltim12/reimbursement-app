@@ -6,6 +6,13 @@ const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const { searchPlatformUsers } = require("../utils/platformUsers");
 const { registerPurchaseWorkflow } = require("./purchaseWorkflow");
+const flow = require("../services/purchaseFlow");
+const {
+  searchWarehouseCatalog,
+  isWarehouseUploadPath,
+  fetchWarehousePhoto,
+} = require("../utils/warehouseItems");
+const { compressAndSaveImage } = require("../utils/imageCompression");
 
 module.exports = function registerPurchasingRoutes({
   app,
@@ -93,10 +100,19 @@ module.exports = function registerPurchasingRoutes({
     stock_sku: row.stock_sku || "",
   });
 
+  /** Order category, or the shared item category for orders saved before it existed. */
+  const orderCategory = (row, mappedItems) => {
+    if (CATEGORIES.includes(row.category)) return row.category;
+    const found = [...new Set(mappedItems.map((i) => i.category).filter(Boolean))];
+    if (found.length === 1) return found[0];
+    return found.length ? "mixed" : null;
+  };
+
   const mapOrder = (row, items = []) => {
     const mappedItems = items.map(mapItem);
     return {
       id: row.id,
+      category: orderCategory(row, mappedItems),
       company_id: row.company_id,
       company_name: row.company_name || null,
       requestor_id: row.requestor_id,
@@ -139,34 +155,27 @@ module.exports = function registerPurchasingRoutes({
     return { ok: true };
   }
 
-  async function generatePoCode(companyId) {
+  /**
+   * WHTB-PO-KO-123 for Kebutuhan Office, WHTB-PO-KP-123 for Kebutuhan Produksi.
+   * One running number per company across KO, KP, and older WHTB-PO-123 codes,
+   * so a number is never reused.
+   */
+  async function generatePoCode(companyId, category) {
     const [companies] = await db.query(
       "SELECT slug FROM companies WHERE id = ?",
       [companyId],
     );
-    const slug = String(companies[0]?.slug || "PO")
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9]+/g, "");
-    const prefix = `${slug || "PO"}-PO-`;
+    const slug = String(companies[0]?.slug || "PO").trim();
+    const base = `${slug.toUpperCase().replace(/[^A-Z0-9]+/g, "") || "PO"}-PO-`;
 
     const [rows] = await db.query(
       `SELECT po_code FROM purchasing_orders
        WHERE company_id = ? AND po_code LIKE ?
        ORDER BY id DESC`,
-      [companyId, `${prefix}%`],
+      [companyId, `${base}%`],
     );
 
-    let maxSeq = 0;
-    for (const row of rows) {
-      const code = String(row.po_code || "");
-      if (!code.startsWith(prefix)) continue;
-      const numPart = code.slice(prefix.length);
-      const n = parseInt(numPart, 10);
-      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
-    }
-
-    return `${prefix}${maxSeq + 1}`;
+    return flow.nextPoCode(slug, category, rows.map((row) => row.po_code));
   }
 
   async function loadItems(orderId) {
@@ -222,7 +231,14 @@ module.exports = function registerPurchasingRoutes({
     return null;
   }
 
-  function normalizeItems(rawItems, { forCreate = false } = {}) {
+  /**
+   * `lockedCategory` is the PO category. Every item inherits it.
+   * Without it (older mixed orders) each item keeps its own category.
+   */
+  function normalizeItems(
+    rawItems,
+    { forCreate = false, lockedCategory = null } = {},
+  ) {
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
       return { error: "At least one item is required" };
     }
@@ -235,7 +251,13 @@ module.exports = function registerPurchasingRoutes({
       const unit = String(raw.unit || "pcs").trim() || "pcs";
       const note = String(raw.note || "").trim();
       const picture = raw.picture ? String(raw.picture) : null;
-      const category = raw.category;
+      const category = CATEGORIES.includes(lockedCategory)
+        ? lockedCategory
+        : raw.category;
+      const stock_sku =
+        raw.stock_sku === undefined
+          ? undefined
+          : String(raw.stock_sku || "").trim().slice(0, 80) || null;
       const supplier = String(raw.supplier || "").trim();
       const status = ITEM_STATUSES.includes(raw.status)
         ? raw.status
@@ -275,6 +297,7 @@ module.exports = function registerPurchasingRoutes({
         note: note || null,
         picture,
         category,
+        stock_sku,
         supplier: supplier || null,
         status: forCreate ? "pending" : status,
         received_proof_image: forCreate ? null : received_proof_image,
@@ -327,13 +350,19 @@ module.exports = function registerPurchasingRoutes({
             orderId,
           ],
         );
+        if (item.stock_sku !== undefined) {
+          await db.query(
+            "UPDATE purchasing_order_items SET stock_sku = ? WHERE id = ? AND order_id = ?",
+            [item.stock_sku, item.id, orderId],
+          );
+        }
       } else {
         const [ins] = await db.query(
           `INSERT INTO purchasing_order_items
             (order_id, item_name, quantity, unit, note, picture, category,
              status, supplier, received_proof_image, received_note, received_at,
-             sort_order)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             sort_order, stock_sku)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             orderId,
             item.item_name,
@@ -348,6 +377,7 @@ module.exports = function registerPurchasingRoutes({
             item.received_note,
             received_at,
             item.sort_order,
+            item.stock_sku || null,
           ],
         );
         keepIds.add(ins.insertId);
@@ -533,6 +563,68 @@ module.exports = function registerPurchasingRoutes({
     },
   );
 
+  // Warehouse items for the barang detail picker: name, photo, unit, spec note,
+  // last supplier used on a PO, and stock against the warehouse minimum.
+  app.get(
+    "/api/purchasing/stock-items",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      try {
+        const scope = resolveCompanyFilter(req, { required: true });
+        if (scope.error) {
+          return res.status(400).json({ success: false, error: scope.error });
+        }
+        const search = String(req.query.search || req.query.q || "").trim();
+        const catalog = await searchWarehouseCatalog(search);
+        const items = [];
+        for (const item of catalog.items) {
+          const [last] = await db.query(
+            `SELECT poi.supplier
+             FROM purchasing_order_items poi
+             JOIN purchasing_orders o ON o.id = poi.order_id
+             WHERE o.company_id = ?
+               AND poi.supplier IS NOT NULL AND poi.supplier <> ''
+               AND (poi.stock_sku = ? OR poi.item_name = ? OR poi.item_name = ?)
+             ORDER BY poi.id DESC
+             LIMIT 1`,
+            [scope.companyId, item.sku, item.name_id, item.name_zh || item.name_id],
+          );
+          items.push({ ...item, last_supplier: last[0]?.supplier || "" });
+        }
+        res.json({ success: true, available: catalog.ok, items });
+      } catch (error) {
+        console.error("Error listing warehouse items:", error);
+        res.status(500).json({ success: false, error: "Could not load warehouse items" });
+      }
+    },
+  );
+
+  // Copy a warehouse item photo into this app so the PO keeps its own picture.
+  app.post(
+    "/api/purchasing/stock-items/photo",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      try {
+        if (denyIfStakeholder(req, res)) return;
+        const photoPath = String(req.body?.photo_url || "");
+        if (!isWarehouseUploadPath(photoPath)) {
+          return res.status(400).json({ success: false, error: "Invalid photo" });
+        }
+        const buffer = await fetchWarehousePhoto(photoPath);
+        if (!buffer) {
+          return res.status(502).json({ success: false, error: "Photo unavailable" });
+        }
+        const saved = await compressAndSaveImage(buffer, photoPath.split("/").pop());
+        res.json({ success: true, url: saved.url });
+      } catch (error) {
+        console.error("Error copying warehouse photo:", error);
+        res.status(500).json({ success: false, error: "Could not copy the photo" });
+      }
+    },
+  );
+
   // List POs
   app.get(
     "/api/purchasing",
@@ -607,12 +699,12 @@ module.exports = function registerPurchasingRoutes({
         }
         if (category && CATEGORIES.includes(category)) {
           where.push(
-            `EXISTS (
+            `(o.category = ? OR (o.category IS NULL AND EXISTS (
               SELECT 1 FROM purchasing_order_items poi
               WHERE poi.order_id = o.id AND poi.category = ?
-            )`,
+            )))`,
           );
-          params.push(category);
+          params.push(category, category);
         }
         if (search && String(search).trim()) {
           where.push(
@@ -717,7 +809,18 @@ module.exports = function registerPurchasingRoutes({
             .json({ success: false, error: gate.error });
         }
 
-        const normalized = normalizeItems(req.body.items, { forCreate: true });
+        const category = req.body.category;
+        if (!CATEGORIES.includes(category)) {
+          return res.status(400).json({
+            success: false,
+            error: "Category must be office or production",
+          });
+        }
+
+        const normalized = normalizeItems(req.body.items, {
+          forCreate: true,
+          lockedCategory: category,
+        });
         if (normalized.error) {
           return res
             .status(400)
@@ -741,18 +844,19 @@ module.exports = function registerPurchasingRoutes({
         }
         const requestorId = requestorResolved;
 
-        const poCode = await generatePoCode(scope.companyId);
+        const poCode = await generatePoCode(scope.companyId, category);
 
         const [result] = await db.query(
           `INSERT INTO purchasing_orders
-            (company_id, requestor_id, created_by_id, po_code, urgency, status,
+            (company_id, requestor_id, created_by_id, po_code, category, urgency, status,
              note, request_date, status_updated_at)
-           VALUES (?, ?, ?, ?, ?, 'pending', ?, NOW(), NOW())`,
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, NOW(), NOW())`,
           [
             scope.companyId,
             requestorId,
             req.user.id,
             poCode,
+            category,
             urgency,
             note || null,
           ],
@@ -869,13 +973,26 @@ module.exports = function registerPurchasingRoutes({
                   : prev?.supplier || "",
             };
           });
-          const normalized = normalizeItems(incoming);
+          // The PO number carries the category, so it cannot change after create.
+          // Older mixed orders can still pick one; they keep their number.
+          const lockedCategory = CATEGORIES.includes(existing.category)
+            ? existing.category
+            : CATEGORIES.includes(req.body.category)
+              ? req.body.category
+              : null;
+          const normalized = normalizeItems(incoming, { lockedCategory });
           if (normalized.error) {
             return res
               .status(400)
               .json({ success: false, error: normalized.error });
           }
           await upsertOrderItems(existing.id, normalized.items);
+          if (lockedCategory && !CATEGORIES.includes(existing.category)) {
+            await db.query(
+              "UPDATE purchasing_orders SET category = ? WHERE id = ?",
+              [lockedCategory, existing.id],
+            );
+          }
         }
 
         // Status updates (full edit only)

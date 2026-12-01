@@ -141,3 +141,15 @@ test("legacy lines can still be received manually and services do not go to logi
   assert.equal(flow.canManualReceive(service), true);
   assert.equal(flow.stockStatus(service), "not_applicable");
 });
+
+test("PO codes carry KO or KP and share one running number with older codes", () => {
+  const existing = ["WHTB-PO-148", "WHTB-PO-149", "OTHER-PO-900"];
+  assert.equal(flow.nextPoCode("whtb", "office", existing), "WHTB-PO-KO-150");
+  assert.equal(flow.nextPoCode("whtb", "production", existing), "WHTB-PO-KP-150");
+  assert.equal(
+    flow.nextPoCode("whtb", "production", [...existing, "WHTB-PO-KO-150"]),
+    "WHTB-PO-KP-151",
+  );
+  assert.equal(flow.nextPoCode("whtb", "office", []), "WHTB-PO-KO-1");
+  assert.equal(flow.nextPoCode("pt-fortune-weston-glass", "office", []), "PTFORTUNEWESTONGLASS-PO-KO-1");
+});

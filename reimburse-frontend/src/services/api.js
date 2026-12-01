@@ -314,6 +314,18 @@ export default {
     return response.data;
   },
 
+  async getPurchasingStockItems(params = {}) {
+    const response = await api.get("/purchasing/stock-items", { params });
+    return response.data;
+  },
+
+  async copyPurchasingStockPhoto(photoUrl) {
+    const response = await api.post("/purchasing/stock-items/photo", {
+      photo_url: photoUrl,
+    });
+    return response.data;
+  },
+
   async getPurchasingOrder(id) {
     const response = await api.get(`/purchasing/${id}`);
     return response.data;

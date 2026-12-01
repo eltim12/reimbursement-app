@@ -267,7 +267,25 @@ function canClose(lines, invoices) {
   return { ok: true };
 }
 
+/**
+ * Next PO code: `<SLUG>-PO-KO-<n>` (Kebutuhan Office) or `<SLUG>-PO-KP-<n>` (Kebutuhan Produksi).
+ * <n> is one running number across KO, KP, and older `<SLUG>-PO-<n>` codes.
+ */
+function nextPoCode(slug, category, existingCodes) {
+  const base = `${String(slug || "PO").toUpperCase().replace(/[^A-Z0-9]+/g, "") || "PO"}-PO-`;
+  let max = 0;
+  for (const raw of existingCodes || []) {
+    const code = String(raw || "");
+    if (!code.startsWith(base)) continue;
+    const match = code.slice(base.length).match(/^(?:K[OP]-)?(\d+)$/);
+    const n = match ? parseInt(match[1], 10) : NaN;
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return `${base}${category === "production" ? "KP" : "KO"}-${max + 1}`;
+}
+
 module.exports = {
+  nextPoCode,
   FULFILLMENTS,
   qty,
   money,

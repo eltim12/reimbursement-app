@@ -348,29 +348,26 @@ async function migrate(existingDb = null) {
           [company.id],
         );
 
-        const needsRewrite = orders.some((o) => {
-          const code = String(o.po_code || "");
-          if (!code.startsWith(prefix)) return true;
-          const num = code.slice(prefix.length);
-          return !/^\d+$/.test(num);
-        });
-        if (!needsRewrite || orders.length === 0) continue;
+        // Valid codes: {SLUG}-PO-{n}, or {SLUG}-PO-KO-{n} / {SLUG}-PO-KP-{n}.
+        // They are never renumbered; only older formats are rewritten.
+        const validCode = (code) =>
+          String(code || "").startsWith(prefix) &&
+          /^(?:K[OP]-)?\d+$/.test(String(code).slice(prefix.length));
+        const legacy = orders.filter((o) => !validCode(o.po_code));
+        if (legacy.length === 0) continue;
 
-        // Pass 1: temp codes to avoid unique collisions
-        for (const order of orders) {
-          await db.query(
-            "UPDATE purchasing_orders SET po_code = ? WHERE id = ?",
-            [`__TMP_PO_${order.id}`, order.id],
-          );
+        let seq = 0;
+        for (const o of orders) {
+          if (!validCode(o.po_code)) continue;
+          const n = parseInt(String(o.po_code).slice(prefix.length).replace(/^K[OP]-/, ""), 10);
+          if (Number.isFinite(n) && n > seq) seq = n;
         }
-        // Pass 2: final {SLUG}-PO-{n}
-        let seq = 1;
-        for (const order of orders) {
+        for (const order of legacy) {
+          seq += 1;
           await db.query(
             "UPDATE purchasing_orders SET po_code = ? WHERE id = ?",
             [`${prefix}${seq}`, order.id],
           );
-          seq += 1;
           rewritten += 1;
         }
       }
@@ -612,6 +609,24 @@ async function migrate(existingDb = null) {
         "ALTER TABLE purchasing_orders ADD COLUMN expected_delivery DATE NULL",
       );
     }
+    // Kebutuhan office / produksi lives on the PO. Older POs take it from their
+    // items when every item agrees; mixed ones stay empty and keep per-item values.
+    if (!(await columnExists(db, "purchasing_orders", "category"))) {
+      await db.query(
+        "ALTER TABLE purchasing_orders ADD COLUMN category VARCHAR(20) NULL",
+      );
+    }
+    await db.query(`
+      UPDATE purchasing_orders o
+      JOIN (
+        SELECT order_id, MIN(category) AS only_category
+        FROM purchasing_order_items
+        GROUP BY order_id
+        HAVING MIN(category) = MAX(category)
+      ) x ON x.order_id = o.id
+      SET o.category = x.only_category
+      WHERE o.category IS NULL AND x.only_category IN ('office', 'production')
+    `);
     if (!(await columnExists(db, "purchasing_orders", "closed_at"))) {
       await db.query("ALTER TABLE purchasing_orders ADD COLUMN closed_at DATETIME NULL");
       await db.query("ALTER TABLE purchasing_orders ADD COLUMN closed_by_id INT NULL");

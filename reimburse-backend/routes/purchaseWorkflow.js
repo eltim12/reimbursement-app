@@ -14,7 +14,12 @@ function present(order, user) {
   return hasCommercial(user) ? order : flow.stripCommercial(order);
 }
 
-function toFlowLine(row, posts) {
+/**
+ * `adoptOrdered`: logistics may receive older lines that finance marked "ordered"
+ * before the order workflow existed. They count as linked, with the PO quantity
+ * as the ordered quantity.
+ */
+function toFlowLine(row, posts, { adoptOrdered = false } = {}) {
   const mine = posts.filter((post) => Number(post.item_id) === Number(row.id));
   const accepted = mine
     .filter((post) => !post.exception_code)
@@ -30,7 +35,11 @@ function toFlowLine(row, posts) {
     unit: row.unit,
     supplier: row.supplier || "",
     fulfillment: row.fulfillment_type || "inventory",
-    workflowLinked: Number(row.workflow_linked) === 1,
+    workflowLinked:
+      Number(row.workflow_linked) === 1 ||
+      (adoptOrdered &&
+        row.status === "ordered" &&
+        (row.fulfillment_type || "inventory") !== "service"),
     orderedQty: row.ordered_qty != null ? Number(row.ordered_qty) : Number(row.quantity),
     acceptedQty: accepted,
     cancelledQty: Number(row.cancelled_qty || 0),
@@ -285,25 +294,39 @@ function registerPurchaseWorkflow({
       const q = String(req.query.q || "").trim();
       const supplier = String(req.query.supplier || "").trim();
       const params = [];
-      let search = "";
+      let orderScope = "";
+      const orderParams = [];
       if (Number.isFinite(companyId) && companyId > 0) {
-        search += " AND o.company_id = ?";
-        params.push(companyId);
+        orderScope += " AND o.company_id = ?";
+        orderParams.push(companyId);
       }
+      // One box finds a PO by number, requestor (name or email), supplier, or item.
       if (q) {
-        search += " AND (o.po_code LIKE ? OR poi.supplier LIKE ?)";
-        params.push(`%${q}%`, `%${q}%`);
+        const like = `%${q}%`;
+        orderScope += ` AND (o.po_code LIKE ? OR r.name LIKE ? OR r.email LIKE ?
+          OR EXISTS (
+            SELECT 1 FROM purchasing_order_items s
+            WHERE s.order_id = o.id AND (s.supplier LIKE ? OR s.item_name LIKE ?)
+          ))`;
+        orderParams.push(like, like, like, like, like);
       }
+      params.push(...orderParams);
+      let search = orderScope;
       if (supplier) {
         search += " AND poi.supplier = ?";
         params.push(supplier);
       }
+      // Lines already placed through the order workflow, plus older POs that finance
+      // marked "ordered" before the workflow existed. The first receipt adopts them.
       const [rows] = await db.query(
         `SELECT o.id AS order_id, o.po_code, o.company_id, o.destination_site,
+                o.category AS order_category, o.note AS order_note,
+                r.name AS requestor_name, r.email AS requestor_email,
                 poi.*
          FROM purchasing_order_items poi
          JOIN purchasing_orders o ON o.id = poi.order_id
-         WHERE poi.workflow_linked = 1
+         LEFT JOIN users r ON r.id = o.requestor_id
+         WHERE (poi.workflow_linked = 1 OR poi.status = 'ordered')
            AND poi.fulfillment_type IN ('inventory', 'direct_use')
            AND poi.status IN ('ordered', 'received')
            ${search}
@@ -319,7 +342,11 @@ function registerPurchaseWorkflow({
         : [];
       const grouped = new Map();
       for (const row of rows) {
-        const flowLine = toFlowLine(row, posts.filter((post) => post.order_id === row.order_id));
+        const flowLine = toFlowLine(
+          row,
+          posts.filter((post) => post.order_id === row.order_id),
+          { adoptOrdered: true },
+        );
         if (!flow.eligibleForLogistics(flowLine)) continue;
         if (!grouped.has(row.order_id)) {
           grouped.set(row.order_id, {
@@ -328,6 +355,9 @@ function registerPurchaseWorkflow({
             companyId: row.company_id,
             supplier: row.supplier || "",
             destination: row.destination_site || "",
+            requestor: row.requestor_name || row.requestor_email || "",
+            category: row.order_category || row.category || "",
+            note: row.order_note || "",
             lines: [],
           });
         }
@@ -343,7 +373,33 @@ function registerPurchaseWorkflow({
           cancelled: flowLine.cancelledQty,
         });
       }
-      res.json({ orders: [...grouped.values()].filter((order) => order.lines.length) });
+      const orders = [...grouped.values()].filter((order) => order.lines.length);
+      // Matches that cannot be received yet (not ordered, or already received), so
+      // the search can say why instead of showing nothing.
+      let unavailable = [];
+      if (q) {
+        const [others] = await db.query(
+          `SELECT o.id, o.po_code, o.status, o.category, r.name AS requestor_name, r.email AS requestor_email
+           FROM purchasing_orders o
+           LEFT JOIN users r ON r.id = o.requestor_id
+           WHERE 1 = 1 ${orderScope}
+           ORDER BY o.id DESC
+           LIMIT 20`,
+          orderParams,
+        );
+        const found = new Set(orders.map((order) => Number(order.id)));
+        unavailable = others
+          .filter((row) => !found.has(Number(row.id)))
+          .slice(0, 8)
+          .map((row) => ({
+            id: row.id,
+            poCode: row.po_code,
+            status: row.status,
+            category: row.category || "",
+            requestor: row.requestor_name || row.requestor_email || "",
+          }));
+      }
+      res.json({ orders, unavailable });
     },
   );
 
@@ -379,7 +435,7 @@ function registerPurchaseWorkflow({
         `SELECT * FROM purchasing_receipt_posts WHERE order_id IN (${orderIds.map(() => "?").join(",")})`,
         orderIds,
       );
-      const flowLines = rows.map((row) => toFlowLine(row, posts));
+      const flowLines = rows.map((row) => toFlowLine(row, posts, { adoptOrdered: true }));
       const plan = flow.planReceipt(flowLines, posts.map((post) => ({
         submissionId: post.submission_id,
         lineId: post.item_id,
@@ -391,6 +447,18 @@ function registerPurchaseWorkflow({
       }
       for (const row of plan.apply) {
         const source = rows.find((item) => Number(item.id) === Number(row.lineId));
+        if (Number(source.workflow_linked) !== 1) {
+          // Older ordered line: from now on it follows the order workflow.
+          await conn.query(
+            `UPDATE purchasing_order_items
+                SET workflow_linked = 1,
+                    ordered_qty = COALESCE(ordered_qty, quantity),
+                    fulfillment_type = COALESCE(NULLIF(fulfillment_type, ''), 'inventory'),
+                    stock_sku = COALESCE(NULLIF(stock_sku, ''), ?)
+              WHERE id = ? AND workflow_linked = 0`,
+            [row.sku || null, row.lineId],
+          );
+        }
         await conn.query(
           `INSERT INTO purchasing_receipt_posts
              (company_id, order_id, item_id, logistics_doc_id, submission_id, document_number,

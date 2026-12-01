@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   LayoutDashboard,
@@ -14,6 +14,7 @@ import {
   Building2,
   ShoppingCart,
   LayoutGrid,
+  PanelLeft,
   X,
 } from "@lucide/vue";
 import LangToggle from "@/components/LangToggle.vue";
@@ -26,6 +27,18 @@ const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
 const mobileOpen = ref(false);
+const collapsed = ref(false);
+
+function setCollapsed(next) {
+  collapsed.value = next;
+  localStorage.setItem("whtb-sidebar", next ? "collapsed" : "expanded");
+}
+
+function onSidebarKey(event) {
+  if (event.key.toLowerCase() !== "b" || event.altKey || !(event.metaKey || event.ctrlKey)) return;
+  event.preventDefault();
+  setCollapsed(!collapsed.value);
+}
 const userTick = ref(0);
 
 const user = computed(() => {
@@ -38,6 +51,8 @@ const user = computed(() => {
 });
 
 onMounted(async () => {
+  collapsed.value = localStorage.getItem("whtb-sidebar") === "collapsed";
+  window.addEventListener("keydown", onSidebarKey);
   try {
     const response = await api.getProfile();
     if (response.success) {
@@ -51,6 +66,10 @@ onMounted(async () => {
   } catch {
     /* ignore */
   }
+});
+
+onUnmounted(() => {
+  window.removeEventListener("keydown", onSidebarKey);
 });
 
 const isManagement = computed(() => user.value.role === "management");
@@ -226,29 +245,37 @@ const go = (item) => {
 
 <template>
   <div
-    class="flex min-h-screen w-full bg-neutral-50 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-neutral-900"
+    class="flex h-dvh max-h-dvh w-full overflow-hidden bg-neutral-50 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-neutral-900"
   >
     <!-- Desktop sidebar -->
     <aside
-      class="hidden w-60 shrink-0 flex-col border-r border-neutral-200 bg-white md:flex"
+      id="app-sidebar"
+      :class="
+        cn(
+          'hidden h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-neutral-200 bg-white transition-[width] duration-200 ease-linear motion-reduce:transition-none md:flex',
+          collapsed ? 'w-16' : 'w-60',
+        )
+      "
     >
       <div
-        class="flex h-16 items-center gap-2 border-b border-neutral-200 px-5"
+        :class="cn('flex h-16 items-center gap-2 border-b border-neutral-200', collapsed ? 'justify-center px-2' : 'px-5')"
       >
         <div class="rounded-lg bg-neutral-100 p-2">
           <Receipt class="h-4 w-4 text-neutral-900" />
         </div>
-        <span class="text-sm font-semibold">{{ t("appTitle") }}</span>
+        <span v-show="!collapsed" class="truncate text-sm font-semibold">{{ t("appTitle") }}</span>
       </div>
 
-      <nav class="flex-1 space-y-1 p-3">
+      <nav class="min-h-0 flex-1 space-y-1 overflow-y-auto p-3">
         <button
           v-for="item in navItems"
           :key="item.label"
           type="button"
+          :title="collapsed ? item.label : undefined"
           :class="
             cn(
-              'flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-[transform,background-color,color] duration-150 ease-out active:scale-[0.98]',
+              'flex min-h-11 w-full items-center gap-3 rounded-lg py-2.5 text-left text-sm font-medium transition-[transform,background-color,color] duration-150 ease-out active:scale-[0.98]',
+              collapsed ? 'justify-center px-2' : 'px-3',
               isActive(item)
                 ? 'bg-neutral-900 text-white'
                 : 'text-neutral-600 hover:bg-neutral-100',
@@ -257,12 +284,12 @@ const go = (item) => {
           @click="go(item)"
         >
           <component :is="item.icon" class="h-4 w-4 shrink-0" />
-          {{ item.label }}
+          <span v-show="!collapsed" class="truncate">{{ item.label }}</span>
         </button>
       </nav>
 
-      <div class="border-t border-neutral-200 p-3">
-        <div class="mb-2 space-y-0.5 px-3">
+      <div class="shrink-0 border-t border-neutral-200 bg-white p-3">
+        <div v-show="!collapsed" class="mb-2 space-y-0.5 px-3">
           <div class="truncate text-sm font-medium text-neutral-900">
             {{ user.name || "—" }}
           </div>
@@ -270,22 +297,31 @@ const go = (item) => {
             {{ user.email || "" }}
           </div>
         </div>
+        <div
+          v-show="collapsed"
+          class="mx-auto mb-2 flex size-8 items-center justify-center rounded-lg bg-neutral-100 text-xs font-semibold text-neutral-900"
+          :title="`${user.name || ''} · ${user.email || ''}`"
+        >
+          {{ (user.name || user.email || "?").slice(0, 1).toUpperCase() }}
+        </div>
         <Button
           v-if="showPortalLink"
           variant="ghost"
-          class="mb-1 w-full justify-start text-neutral-600"
+          :title="collapsed ? t('navPortal') : undefined"
+          :class="cn('mb-1 w-full text-neutral-600', collapsed ? 'justify-center px-2' : 'justify-start')"
           @click="goPortal"
         >
           <LayoutGrid class="h-4 w-4" />
-          {{ t("navPortal") }}
+          <span v-show="!collapsed">{{ t("navPortal") }}</span>
         </Button>
         <Button
           variant="ghost"
-          class="w-full justify-start text-neutral-600"
+          :title="collapsed ? t('logout') : undefined"
+          :class="cn('w-full text-neutral-600', collapsed ? 'justify-center px-2' : 'justify-start')"
           @click="handleLogout"
         >
           <LogOut class="h-4 w-4" />
-          {{ t("logout") }}
+          <span v-show="!collapsed">{{ t("logout") }}</span>
         </Button>
       </div>
     </aside>
@@ -299,7 +335,7 @@ const go = (item) => {
     <aside
       :class="
         cn(
-          'fixed inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-neutral-200 bg-white pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] transition-transform md:hidden',
+          'fixed inset-y-0 left-0 z-50 flex min-h-0 w-60 flex-col border-r border-neutral-200 bg-white pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] transition-transform md:hidden',
           mobileOpen ? 'translate-x-0' : '-translate-x-full',
         )
       "
@@ -312,7 +348,7 @@ const go = (item) => {
           <X class="h-4 w-4" />
         </Button>
       </div>
-      <nav class="flex-1 space-y-1 p-3">
+      <nav class="min-h-0 flex-1 space-y-1 overflow-y-auto p-3">
         <button
           v-for="item in navItems"
           :key="`m-${item.label}`"
@@ -331,7 +367,7 @@ const go = (item) => {
           {{ item.label }}
         </button>
       </nav>
-      <div class="border-t border-neutral-200 p-3">
+      <div class="shrink-0 border-t border-neutral-200 bg-white p-3">
         <div class="mb-2 space-y-0.5 px-3">
           <div class="truncate text-sm font-medium text-neutral-900">
             {{ user.name || "—" }}
@@ -360,23 +396,35 @@ const go = (item) => {
       </div>
     </aside>
 
-    <div class="min-w-0 flex-1">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
       <header
-        class="flex h-16 items-center justify-between border-b border-neutral-200 bg-white px-4 md:px-6"
+        class="flex h-16 shrink-0 items-center justify-between border-b border-neutral-200 bg-white px-4 md:px-6"
       >
-        <Button
-          variant="ghost"
-          size="icon"
-          class="md:hidden"
-          @click="mobileOpen = true"
-        >
-          <Menu class="h-5 w-5" />
-        </Button>
-        <div class="hidden md:block" />
+        <div class="flex items-center">
+          <Button
+            variant="ghost"
+            size="icon"
+            class="md:hidden"
+            @click="mobileOpen = true"
+          >
+            <Menu class="h-5 w-5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="hidden md:inline-flex"
+            :aria-expanded="!collapsed"
+            aria-controls="app-sidebar"
+            :aria-label="collapsed ? t('sidebarExpand') : t('sidebarCollapse')"
+            @click="setCollapsed(!collapsed)"
+          >
+            <PanelLeft class="h-4 w-4" />
+          </Button>
+        </div>
         <LangToggle />
       </header>
 
-      <main class="p-4 md:p-6">
+      <main class="relative min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
         <slot />
       </main>
     </div>
