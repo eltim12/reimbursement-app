@@ -42,6 +42,22 @@ test("an approved PO is not receivable until it is ordered", () => {
   assert.equal(flow.deliveryStatus(ordered), "ordered");
 });
 
+test("logistics receipt note joins penerima and supplier", () => {
+  assert.equal(
+    flow.receivedNoteFromLogistics({ receiverName: "Budi", supplier: "ACME" }),
+    "Budi / ACME",
+  );
+  assert.equal(flow.receivedNoteFromLogistics({ supplier: "ACME" }), "ACME");
+  assert.equal(
+    flow.deriveStoredOrderStatus(["received", "received"]),
+    "received",
+  );
+  assert.equal(
+    flow.deriveStoredOrderStatus(["ordered", "received"]),
+    "partial",
+  );
+});
+
 test("split receipts move delivery from partial to received and stock posts once", () => {
   const ordered = line({ workflowLinked: true, legacyStatus: "ordered", orderedQty: 100 });
   const first = flow.planReceipt([ordered], [], {

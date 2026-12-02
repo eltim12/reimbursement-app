@@ -129,6 +129,21 @@ function receiptKey(submissionId, lineId, batchNo) {
   return `${submissionId}::${lineId}::${batchNo || ""}`;
 }
 
+/** Finance UI label is "Penerima / supplier". */
+function receivedNoteFromLogistics({ receiverName, supplier } = {}) {
+  return [String(receiverName || "").trim(), String(supplier || "").trim()]
+    .filter(Boolean)
+    .join(" / ");
+}
+
+function deriveStoredOrderStatus(itemStatuses) {
+  const statuses = (itemStatuses || []).filter(Boolean);
+  if (!statuses.length) return "pending";
+  const unique = [...new Set(statuses)];
+  if (unique.length === 1) return unique[0];
+  return "partial";
+}
+
 function planReceipt(lines, posts, body) {
   const submissionId = String(body?.submissionId || "").trim();
   if (!submissionId) return { error: "submissionId is required" };
@@ -304,4 +319,6 @@ module.exports = {
   stripCommercial,
   canClose,
   receiptKey,
+  receivedNoteFromLogistics,
+  deriveStoredOrderStatus,
 };

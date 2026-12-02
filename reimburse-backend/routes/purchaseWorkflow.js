@@ -2,6 +2,7 @@ const path = require("path");
 const fs = require("fs");
 const multer = require("multer");
 const flow = require("../services/purchaseFlow");
+const { compressAndSaveImage } = require("../utils/imageCompression");
 
 const invoiceDir = path.join(__dirname, "..", "private", "invoices");
 
@@ -500,12 +501,91 @@ function registerPurchaseWorkflow({
           ],
         );
       }
+
+      // When logistics finishes a line, mirror Diterima + penerima/supplier + bukti onto the PO.
+      let proofUrl = null;
+      const proof = body.proofImage || body.proof || null;
+      if (proof && proof.base64 && plan.apply.length) {
+        try {
+          const buf = Buffer.from(String(proof.base64), "base64");
+          if (buf.length > 0 && buf.length <= 2 * 1024 * 1024) {
+            const saved = await compressAndSaveImage(
+              buf,
+              String(proof.filename || proof.fileName || "bukti-penerimaan.jpg"),
+            );
+            proofUrl = saved.url;
+          }
+        } catch (proofError) {
+          console.error("receipt-proof", proofError.message);
+        }
+      }
+      const receiverNote = flow.receivedNoteFromLogistics({
+        receiverName: body.receiverName,
+        supplier: body.supplier,
+      });
+      const supplierName = String(body.supplier || "").trim();
+      const receivedAt = new Date();
+      const touchedLineIds = new Set(plan.apply.map((row) => Number(row.lineId)));
+      for (const line of flowLines) {
+        if (!touchedLineIds.has(Number(line.id))) continue;
+        if (flow.deliveryStatus(line) !== "received") continue;
+        await conn.query(
+          `UPDATE purchasing_order_items
+              SET status = 'received',
+                  supplier = COALESCE(NULLIF(?, ''), supplier),
+                  received_note = COALESCE(NULLIF(?, ''), received_note),
+                  received_proof_image = COALESCE(?, received_proof_image),
+                  received_at = COALESCE(received_at, ?)
+            WHERE id = ?`,
+          [supplierName, receiverNote, proofUrl, receivedAt, line.id],
+        );
+      }
+      for (const orderId of orderIds) {
+        const [itemRows] = await conn.query(
+          `SELECT id, status FROM purchasing_order_items WHERE order_id = ?`,
+          [orderId],
+        );
+        const orderStatus = flow.deriveStoredOrderStatus(itemRows.map((row) => row.status));
+        const allReceived =
+          itemRows.length > 0 && itemRows.every((row) => row.status === "received");
+        await conn.query(
+          `UPDATE purchasing_orders
+              SET status = ?,
+                  status_updated_at = NOW(),
+                  received_note = CASE
+                    WHEN ? = 1 THEN COALESCE(NULLIF(?, ''), received_note)
+                    ELSE received_note
+                  END,
+                  received_proof_image = CASE
+                    WHEN ? = 1 THEN COALESCE(?, received_proof_image)
+                    ELSE received_proof_image
+                  END,
+                  received_at = CASE
+                    WHEN ? = 1 THEN COALESCE(received_at, ?)
+                    ELSE received_at
+                  END
+            WHERE id = ?`,
+          [
+            orderStatus,
+            allReceived ? 1 : 0,
+            receiverNote,
+            allReceived ? 1 : 0,
+            proofUrl,
+            allReceived ? 1 : 0,
+            receivedAt,
+            orderId,
+          ],
+        );
+      }
+
       await conn.commit();
       res.json({
         ok: true,
         duplicate: plan.duplicate,
         applied: plan.apply,
         exceptions: plan.exceptions,
+        receivedNote: receiverNote || null,
+        proofUrl,
       });
     } catch (error) {
       await conn.rollback();
