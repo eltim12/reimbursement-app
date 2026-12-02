@@ -134,25 +134,6 @@ const showFilterModal = ref(false);
 const editingId = ref(null);
 const editingCategory = ref("");
 const detailItem = ref(null);
-const detailReceipts = computed(() => {
-  const order = detailItem.value;
-  if (!order) return [];
-  const items = (order.items || []).filter(
-    (item) => item.received_note || item.received_proof_image,
-  );
-  if (items.length) return items;
-  if (order.received_note || order.received_proof_image) {
-    return [
-      {
-        id: "order",
-        item_name: "",
-        received_note: order.received_note,
-        received_proof_image: order.received_proof_image,
-      },
-    ];
-  }
-  return [];
-});
 const pendingDelete = ref(null);
 const formMode = ref("create");
 const translating = ref(false);
@@ -2426,42 +2407,6 @@ onMounted(async () => {
         </div>
 
         <div
-          v-if="detailReceipts.length"
-          class="space-y-3 rounded-xl border border-neutral-200 p-4"
-        >
-          <div class="text-sm font-medium text-neutral-900">
-            {{ t("receivedNote") }}
-          </div>
-          <div
-            v-for="item in detailReceipts"
-            :key="item.id"
-            class="flex items-start gap-3"
-          >
-            <div class="min-w-0 flex-1">
-              <div v-if="item.item_name" class="text-sm font-medium text-neutral-900">
-                {{ displayLocalized(item.item_name) }}
-              </div>
-              <div class="text-sm text-neutral-700">
-                {{ item.received_note || "—" }}
-              </div>
-            </div>
-            <button
-              v-if="getImageUrl(item.received_proof_image)"
-              type="button"
-              class="shrink-0"
-              :aria-label="t('receivedProof')"
-              @click="openImagePreview(item.received_proof_image)"
-            >
-              <img
-                :src="getImageUrl(item.received_proof_image)"
-                :alt="t('receivedProof')"
-                class="h-24 w-24 rounded-lg object-cover"
-              />
-            </button>
-          </div>
-        </div>
-
-        <div
           v-if="linkedIncomingLoading || linkedIncomingError || linkedIncomingDocs.length"
           class="space-y-4"
         >
@@ -2730,19 +2675,12 @@ onMounted(async () => {
         </div>
       </div>
 
-      <div v-if="detailItem?.workflow_linked || detailItem?.delivery_status" class="space-y-3 rounded-lg border border-neutral-200 p-3 text-sm">
-        <p>{{ t("purchasingStatus") }}: {{ workflowLabel(detailItem.delivery_status || detailItem.status) }}</p>
-        <p>{{ workflowLabel(detailItem.stock_status) }}</p>
-        <p v-if="canCommercial">{{ t("invoiceWaiting") }}: {{ workflowLabel(detailItem.invoice_status) }}</p>
-        <div v-if="detailItem.receipts?.length && !linkedIncomingDocs.length" class="space-y-1">
-          <p class="font-medium text-neutral-900">{{ t("receiptDocs") }}</p>
-          <p v-for="receipt in detailItem.receipts" :key="receipt.id" class="text-neutral-700">
-            {{ receipt.document_number || receipt.document_id }} · {{ receipt.accepted_qty }}
-            <span v-if="receipt.exception_code"> · {{ receipt.exception_code }}</span>
-            · {{ workflowLabel(receipt.posting_status) }}
-          </p>
-        </div>
-        <div v-if="canCommercial" class="space-y-2 border-t border-neutral-200 pt-3">
+      <div
+        v-if="canCommercial && (detailItem?.workflow_linked || detailItem?.delivery_status)"
+        class="space-y-3 rounded-lg border border-neutral-200 p-3 text-sm"
+      >
+        <p>{{ t("invoiceWaiting") }}: {{ workflowLabel(detailItem.invoice_status) }}</p>
+        <div class="space-y-2 border-t border-neutral-200 pt-3">
           <div v-for="invoice in detailItem.invoices || []" :key="invoice.id" class="space-y-2 rounded-md bg-neutral-50 p-2">
             <p>{{ invoice.invoice_number }} · {{ workflowLabel(invoice.status) }}</p>
             <div class="flex flex-col gap-2 sm:flex-row">
