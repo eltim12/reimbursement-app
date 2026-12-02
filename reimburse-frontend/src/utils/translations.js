@@ -183,10 +183,16 @@ export const translations = {
       "Struk terbaca, tetapi field tidak terdeteksi. Isi manual.",
     receiptParseFailed: "Gagal membaca struk. Isi form secara manual.",
     duplicateEntryBlocked:
-      "Entri dengan tanggal, jumlah, kategori, dan catatan yang sama sudah ada di daftar ini.",
+      "Entri dengan tanggal, jumlah, kategori, dan catatan yang sama sudah ada dalam 30 hari terakhir.",
+    duplicateEntryBlockedDetail:
+      "Entri dengan tanggal, jumlah, kategori, dan catatan yang sama sudah ada dalam 30 hari terakhir:\n{details}",
     similarEntryTitle: "Entri mirip ditemukan",
     similarEntryWarning:
-      "Sudah ada entri dengan tanggal dan jumlah yang sama. Lanjutkan menambahkan?",
+      "Sudah ada entri dengan tanggal dan jumlah yang sama dalam 30 hari terakhir. Lanjutkan menambahkan?",
+    similarEntryWarningDetail:
+      "Sudah ada entri dengan tanggal dan jumlah yang sama dalam 30 hari terakhir:\n{details}\n\nLanjutkan menambahkan?",
+    duplicateEntryRef: "Daftar #{listId} ({listName}), entri #{entryNumber}",
+    duplicateEntryRefNoName: "Daftar #{listId}, entri #{entryNumber}",
     continueAnyway: "Lanjutkan",
     areYouSureDeleteEntry: "Apakah Anda yakin ingin menghapus entri ini?",
     entryDeleted: "Entri berhasil dihapus",
@@ -605,9 +611,16 @@ export const translations = {
     receiptParsedEmpty: "已识别收据，但未能提取字段。请手动填写。",
     receiptParseFailed: "收据识别失败。请手动填写表单。",
     duplicateEntryBlocked:
-      "此列表中已存在相同日期、金额、类别和备注的条目。",
+      "过去 30 天内已存在相同日期、金额、类别和备注的条目。",
+    duplicateEntryBlockedDetail:
+      "过去 30 天内已存在相同日期、金额、类别和备注的条目：\n{details}",
     similarEntryTitle: "发现相似条目",
-    similarEntryWarning: "已存在相同日期和金额的条目。是否继续添加？",
+    similarEntryWarning:
+      "过去 30 天内已存在相同日期和金额的条目。是否继续添加？",
+    similarEntryWarningDetail:
+      "过去 30 天内已存在相同日期和金额的条目：\n{details}\n\n是否继续添加？",
+    duplicateEntryRef: "报销单 #{listId}（{listName}），第 #{entryNumber} 条",
+    duplicateEntryRefNoName: "报销单 #{listId}，第 #{entryNumber} 条",
     continueAnyway: "继续",
     areYouSureDeleteEntry: "您确定要删除此条目吗？",
     entryDeleted: "条目删除成功",

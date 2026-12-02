@@ -2330,6 +2330,123 @@ app.post("/api/upload-image", authenticateToken, requireCompanyUser, upload.sing
   }
 });
 
+/**
+ * Find similar/exact reimbursement entries across the company in the last 30 days.
+ * Used by the entry form to block exact duplicates and warn on same date+amount.
+ */
+app.post(
+  "/api/entries/check-duplicate",
+  authenticateToken,
+  requireCompanyUser,
+  async (req, res) => {
+    try {
+      const date = String(req.body?.date || "").trim();
+      const category = String(req.body?.category || "").trim();
+      const note = req.body?.note != null ? String(req.body.note) : "";
+      const amount = Number(req.body?.amount);
+      const excludeId = Number(req.body?.excludeId);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return res.status(400).json({
+          success: false,
+          error: "date is required (YYYY-MM-DD)",
+        });
+      }
+      if (!Number.isFinite(amount)) {
+        return res.status(400).json({
+          success: false,
+          error: "amount is required",
+        });
+      }
+
+      const params = [date, amount];
+      let companySql = "";
+      if (!isSuperadmin(req.user)) {
+        if (!req.user.company_id) {
+          return res.status(403).json({
+            success: false,
+            error: "Company membership required",
+          });
+        }
+        companySql = "AND COALESCE(e.company_id, l.company_id, u.company_id) = ?";
+        params.push(req.user.company_id);
+      }
+      let excludeSql = "";
+      if (Number.isFinite(excludeId) && excludeId > 0) {
+        excludeSql = "AND e.id <> ?";
+        params.push(excludeId);
+      }
+
+      const [rows] = await db.query(
+        `SELECT e.id,
+                e.list_id,
+                l.name AS list_name,
+                e.date,
+                e.category,
+                e.note,
+                e.amount,
+                u.name AS owner_name,
+                u.email AS owner_email,
+                (
+                  SELECT COUNT(*)
+                  FROM entries e2
+                  WHERE e2.list_id = e.list_id
+                    AND (
+                      e2.date < e.date
+                      OR (e2.date = e.date AND e2.id <= e.id)
+                    )
+                ) AS entry_number
+         FROM entries e
+         INNER JOIN lists l ON l.id = e.list_id
+         INNER JOIN users u ON u.id = l.user_id
+         WHERE e.date >= DATE_SUB(CURDATE(), INTERVAL 30 DAY)
+           AND e.date = ?
+           AND ABS(e.amount - ?) < 0.005
+           ${companySql}
+           ${excludeSql}
+         ORDER BY e.date DESC, e.id DESC
+         LIMIT 50`,
+        params,
+      );
+
+      const noteNorm = note.trim().toLowerCase();
+      const categoryNorm = category.trim().toLowerCase();
+      const matches = rows.map((row) => ({
+        entryId: row.id,
+        listId: row.list_id,
+        listName: row.list_name || "",
+        entryNumber: Number(row.entry_number) || 0,
+        date:
+          row.date instanceof Date
+            ? row.date.toISOString().slice(0, 10)
+            : String(row.date).slice(0, 10),
+        category: row.category || "",
+        note: row.note || "",
+        amount: parseFloat(row.amount),
+        ownerName: row.owner_name || "",
+        ownerEmail: row.owner_email || "",
+      }));
+
+      const exact = matches.filter(
+        (row) =>
+          String(row.category || "").trim().toLowerCase() === categoryNorm &&
+          String(row.note || "").trim().toLowerCase() === noteNorm,
+      );
+      const similar = matches.filter(
+        (row) =>
+          !(
+            String(row.category || "").trim().toLowerCase() === categoryNorm &&
+            String(row.note || "").trim().toLowerCase() === noteNorm
+          ),
+      );
+
+      res.json({ success: true, exact, similar, windowDays: 30 });
+    } catch (error) {
+      console.error("Error checking duplicate entries:", error);
+      res.status(500).json({ success: false, error: error.message });
+    }
+  },
+);
+
 // Update an entry
 app.put(
   "/api/entries/:id",

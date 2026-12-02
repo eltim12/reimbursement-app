@@ -204,6 +204,11 @@ export default {
     return response.data;
   },
 
+  async checkEntryDuplicate(data) {
+    const response = await api.post("/entries/check-duplicate", data);
+    return response.data;
+  },
+
   // Update User Name
   async updateUserName(name) {
     const response = await api.put("/users/name", { name });

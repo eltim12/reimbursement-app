@@ -106,6 +106,7 @@ const showNameModal = ref(false);
 const showEntryModal = ref(false);
 const showDeleteEntryModal = ref(false);
 const showSimilarEntryModal = ref(false);
+const similarEntryDescription = ref("");
 const pendingDeleteIndex = ref(null);
 const deletingEntry = ref(false);
 const editingEntryId = ref(null);
@@ -421,14 +422,36 @@ const normalizeNote = (note) => String(note || "").trim().toLowerCase();
 
 const sameAmount = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
 
-const askSimilarEntryContinue = () =>
+const fillTemplate = (template, values) =>
+  String(template || "").replace(/\{(\w+)\}/g, (_, key) =>
+    values[key] != null ? String(values[key]) : "",
+  );
+
+const formatDuplicateRefs = (matches) =>
+  (matches || [])
+    .map((row) => {
+      const listName = String(row.listName || "").trim();
+      return fillTemplate(
+        listName ? t("duplicateEntryRef") : t("duplicateEntryRefNoName"),
+        {
+          listId: row.listId,
+          entryNumber: row.entryNumber,
+          listName: listName || "—",
+        },
+      );
+    })
+    .join("\n");
+
+const askSimilarEntryContinue = (description) =>
   new Promise((resolve) => {
+    similarEntryDescription.value = description || t("similarEntryWarning");
     similarEntryResolver = resolve;
     showSimilarEntryModal.value = true;
   });
 
 const resolveSimilarEntry = (continueAdd) => {
   showSimilarEntryModal.value = false;
+  similarEntryDescription.value = "";
   if (similarEntryResolver) {
     similarEntryResolver(continueAdd);
     similarEntryResolver = null;
@@ -466,35 +489,43 @@ const saveEntry = async () => {
 
   const date = entryForm.value.date;
   const category = entryForm.value.category;
-  const noteNorm = normalizeNote(entryForm.value.note);
   const editingId = editingEntryId.value;
 
-  const exactDuplicate = entries.value.some(
-    (entry) =>
-      entry.id !== editingId &&
-      entry.Date === date &&
-      sameAmount(entry.Amount, amount) &&
-      entry.Category === category &&
-      normalizeNote(entry.Note) === noteNorm,
-  );
-  if (exactDuplicate) {
-    const msg = t("duplicateEntryBlocked");
-    entryErrors.value.date = msg;
-    entryErrors.value.category = " ";
-    entryErrors.value.note = " ";
-    entryErrors.value.amount = " ";
+  try {
+    const duplicateCheck = await api.checkEntryDuplicate({
+      date,
+      amount,
+      category,
+      note: entryForm.value.note,
+      excludeId: editingId || undefined,
+    });
+    const exactMatches = duplicateCheck?.exact || [];
+    const similarMatches = duplicateCheck?.similar || [];
+    if (exactMatches.length) {
+      const msg = fillTemplate(t("duplicateEntryBlockedDetail"), {
+        details: formatDuplicateRefs(exactMatches),
+      });
+      entryErrors.value.date = msg;
+      entryErrors.value.category = " ";
+      entryErrors.value.note = " ";
+      entryErrors.value.amount = " ";
+      return;
+    }
+    if (similarMatches.length) {
+      const continueAdd = await askSimilarEntryContinue(
+        fillTemplate(t("similarEntryWarningDetail"), {
+          details: formatDuplicateRefs(similarMatches),
+        }),
+      );
+      if (!continueAdd) return;
+    }
+  } catch (error) {
+    console.error("Duplicate check failed", error);
+    showToast(
+      error.response?.data?.error || t("failedToAddEntry"),
+      "error",
+    );
     return;
-  }
-
-  const similarEntry = entries.value.some(
-    (entry) =>
-      entry.id !== editingId &&
-      entry.Date === date &&
-      sameAmount(entry.Amount, amount),
-  );
-  if (similarEntry) {
-    const continueAdd = await askSimilarEntryContinue();
-    if (!continueAdd) return;
   }
 
   const previousEntries = [...entries.value];
@@ -1164,7 +1195,10 @@ onMounted(async () => {
                 }
               "
             />
-            <FieldDescription v-if="entryErrors.date?.trim()">
+            <FieldDescription
+              v-if="entryErrors.date?.trim()"
+              class="whitespace-pre-line"
+            >
               {{ entryErrors.date }}
             </FieldDescription>
           </Field>
@@ -1353,7 +1387,7 @@ onMounted(async () => {
     <ConfirmDialog
       :open="showSimilarEntryModal"
       :title="t('similarEntryTitle')"
-      :description="t('similarEntryWarning')"
+      :description="similarEntryDescription || t('similarEntryWarning')"
       :confirm-label="t('continueAnyway')"
       :cancel-label="t('cancel')"
       @update:open="(v) => !v && resolveSimilarEntry(false)"
