@@ -3,6 +3,10 @@ const fs = require("fs");
 const multer = require("multer");
 const flow = require("../services/purchaseFlow");
 const { compressAndSaveImage } = require("../utils/imageCompression");
+const {
+  fetchIncomingDocument,
+  fetchIncomingFile,
+} = require("../utils/logisticsIncoming");
 
 const invoiceDir = path.join(__dirname, "..", "private", "invoices");
 
@@ -616,6 +620,99 @@ function registerPurchaseWorkflow({
     }
     res.json({ ok: true });
   });
+
+  async function assertLinkedIncoming(req, res, docId) {
+    const order = await orderOr404(req, res);
+    if (!order) return null;
+    const [posts] = await db.query(
+      `SELECT id FROM purchasing_receipt_posts
+       WHERE order_id = ? AND logistics_doc_id = ?
+       LIMIT 1`,
+      [order.id, String(docId)],
+    );
+    if (!posts.length) {
+      res.status(404).json({ success: false, error: "Linked barang masuk was not found on this PO" });
+      return null;
+    }
+    return order;
+  }
+
+  function rewriteAttachmentUrls(orderId, docId, attachments) {
+    return (attachments || []).map((row) => {
+      const storageKey = row?.storageKey ? String(row.storageKey) : "";
+      if (!storageKey) return row;
+      return {
+        ...row,
+        url: `/api/purchasing/${orderId}/incoming/${encodeURIComponent(docId)}/files/${encodeURIComponent(storageKey)}`,
+      };
+    });
+  }
+
+  /** Full logistics barang masuk detail for a receipt linked to this PO. */
+  app.get(
+    "/api/purchasing/:id/incoming/:docId",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      try {
+        const docId = String(req.params.docId || "");
+        const order = await assertLinkedIncoming(req, res, docId);
+        if (!order) return;
+        const result = await fetchIncomingDocument(docId);
+        if (!result.ok) {
+          return res.status(result.status || 502).json({
+            success: false,
+            error: result.error || "Could not load barang masuk",
+          });
+        }
+        const document = result.document;
+        res.json({
+          success: true,
+          document: {
+            ...document,
+            deliveryNotes: rewriteAttachmentUrls(order.id, docId, document.deliveryNotes),
+            goodsPhotos: rewriteAttachmentUrls(order.id, docId, document.goodsPhotos),
+          },
+        });
+      } catch (error) {
+        console.error("purchasing-incoming", error.message);
+        res.status(500).json({ success: false, error: "Could not load barang masuk" });
+      }
+    },
+  );
+
+  /** Proxy one logistics attachment so finance can show the same lampiran gallery. */
+  app.get(
+    "/api/purchasing/:id/incoming/:docId/files/:key",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      try {
+        const docId = String(req.params.docId || "");
+        const key = String(req.params.key || "");
+        if (!/^[A-Za-z0-9._-]+$/.test(key)) {
+          return res.status(404).json({ success: false, error: "Not found" });
+        }
+        const order = await assertLinkedIncoming(req, res, docId);
+        if (!order) return;
+        const result = await fetchIncomingFile(docId, key);
+        if (!result.ok) {
+          return res.status(result.status || 502).json({
+            success: false,
+            error: result.error || "File not found",
+          });
+        }
+        res.setHeader("Content-Type", result.mime);
+        res.setHeader("Content-Disposition", "inline");
+        res.setHeader("Cache-Control", "private, no-store");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.send(result.buffer);
+      } catch (error) {
+        console.error("purchasing-incoming-file", error.message);
+        res.status(500).json({ success: false, error: "Could not load file" });
+      }
+    },
+  );
 
   app.post(
     "/api/purchasing/:id/invoices",

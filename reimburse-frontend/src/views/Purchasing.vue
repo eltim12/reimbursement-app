@@ -51,6 +51,7 @@ import {
   purchasingUnitItems,
 } from "@/utils/units";
 import { cn } from "@/lib/utils";
+import { formatLocaleDate } from "@/utils/formatters";
 
 const { t, locale } = useI18n();
 const { showToast } = useToast();
@@ -123,6 +124,10 @@ const sortKey = ref("request_date");
 const sortDir = ref("desc");
 
 const showFormModal = ref(false);
+const linkedIncomingDocs = ref([]);
+const linkedIncomingLoading = ref(false);
+const linkedIncomingError = ref("");
+const linkedIncomingBlobUrls = ref([]);
 const showDetailModal = ref(false);
 const showDeleteModal = ref(false);
 const showFilterModal = ref(false);
@@ -958,6 +963,131 @@ const exportPo = async (row) => {
   }
 };
 
+function revokeLinkedIncomingBlobs() {
+  for (const url of linkedIncomingBlobUrls.value) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      /* ignore */
+    }
+  }
+  linkedIncomingBlobUrls.value = [];
+}
+
+function stockSyncLabel(status) {
+  switch (status) {
+    case "synced":
+      return t("stockStatusSynced");
+    case "pending":
+      return t("stockStatusPending");
+    case "failed":
+      return t("stockStatusFailed");
+    default:
+      return t("stockStatusNone");
+  }
+}
+
+function stockSyncBadgeClass(status) {
+  switch (status) {
+    case "synced":
+      return "border-transparent bg-green-50 text-green-700";
+    case "pending":
+      return "border-transparent bg-amber-50 text-amber-700";
+    case "failed":
+      return "border-transparent bg-red-50 text-red-700";
+    default:
+      return "border-transparent bg-neutral-100 text-neutral-600";
+  }
+}
+
+function formatIncomingDateTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const tag = locale.value === "zh" ? "zh-CN" : "id-ID";
+  return new Intl.DateTimeFormat(tag, {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Jakarta",
+  }).format(date);
+}
+
+async function hydrateIncomingAttachments(orderId, docId, attachments) {
+  const rows = [];
+  for (const file of attachments || []) {
+    const key = file?.storageKey;
+    if (!key) continue;
+    try {
+      const blob = await api.getPurchasingIncomingFile(orderId, docId, key);
+      const objectUrl = URL.createObjectURL(blob);
+      linkedIncomingBlobUrls.value.push(objectUrl);
+      rows.push({
+        ...file,
+        previewUrl: objectUrl,
+        isPdf:
+          file.mimeType === "application/pdf" ||
+          String(file.originalFileName || "").toLowerCase().endsWith(".pdf"),
+      });
+    } catch {
+      rows.push({
+        ...file,
+        previewUrl: null,
+        isPdf: false,
+      });
+    }
+  }
+  return rows;
+}
+
+async function loadLinkedIncoming(order) {
+  revokeLinkedIncomingBlobs();
+  linkedIncomingDocs.value = [];
+  linkedIncomingError.value = "";
+  const receipts = Array.isArray(order?.receipts) ? order.receipts : [];
+  const docIds = [
+    ...new Set(
+      receipts
+        .map((row) => String(row.document_id || "").trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!order?.id || !docIds.length) return;
+
+  linkedIncomingLoading.value = true;
+  try {
+    const docs = [];
+    for (const docId of docIds) {
+      const response = await api.getPurchasingIncoming(order.id, docId);
+      const document = response?.document;
+      if (!document) continue;
+      docs.push({
+        ...document,
+        deliveryNotes: await hydrateIncomingAttachments(
+          order.id,
+          docId,
+          document.deliveryNotes,
+        ),
+        goodsPhotos: await hydrateIncomingAttachments(
+          order.id,
+          docId,
+          document.goodsPhotos,
+        ),
+      });
+    }
+    linkedIncomingDocs.value = docs;
+    if (!docs.length) {
+      linkedIncomingError.value = t("barangMasukUnavailable");
+    }
+  } catch {
+    linkedIncomingError.value = t("barangMasukUnavailable");
+  } finally {
+    linkedIncomingLoading.value = false;
+  }
+}
+
 const openDetail = (row) => {
   detailItem.value = row;
   detailStatus.value =
@@ -971,7 +1101,16 @@ const openDetail = (row) => {
   initDetailItemStatuses(row);
   showStatusModal.value = false;
   showDetailModal.value = true;
+  void loadLinkedIncoming(row);
 };
+
+watch(showDetailModal, (open) => {
+  if (!open) {
+    revokeLinkedIncomingBlobs();
+    linkedIncomingDocs.value = [];
+    linkedIncomingError.value = "";
+  }
+});
 
 const startStatusEdit = () => {
   if (!detailItem.value) return;
@@ -2141,7 +2280,7 @@ onMounted(async () => {
     <Dialog
       :open="showDetailModal"
       :title="detailItem?.po_code || t('purchasingDetail')"
-      class="max-w-3xl"
+      class="max-w-5xl"
       actions-class="flex w-full flex-col gap-2 sm:flex-row sm:justify-end"
       @update:open="(v) => (showDetailModal = v)"
     >
@@ -2321,13 +2460,281 @@ onMounted(async () => {
             </button>
           </div>
         </div>
+
+        <div
+          v-if="linkedIncomingLoading || linkedIncomingError || linkedIncomingDocs.length"
+          class="space-y-4"
+        >
+          <div class="text-sm font-medium text-neutral-900">
+            {{ t("barangMasukDetail") }}
+          </div>
+          <DataSkeleton v-if="linkedIncomingLoading" variant="cards" :rows="3" />
+          <p v-else-if="linkedIncomingError" class="text-sm text-neutral-500">
+            {{ linkedIncomingError }}
+          </p>
+          <div
+            v-for="doc in linkedIncomingDocs"
+            :key="doc.id"
+            class="space-y-4 rounded-xl border border-neutral-200 bg-white p-4"
+          >
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="font-mono text-base font-semibold tracking-tight text-neutral-950">
+                  {{ doc.documentNumber }}
+                </h3>
+                <Badge :class="stockSyncBadgeClass(doc.stockSyncStatus)">
+                  {{ stockSyncLabel(doc.stockSyncStatus) }}
+                </Badge>
+              </div>
+              <p class="text-sm text-neutral-600">
+                {{ doc.supplier || "—" }}
+                ·
+                {{ formatLocaleDate(doc.documentDate, locale) }}
+              </p>
+            </div>
+
+            <div class="grid gap-4 md:grid-cols-2">
+              <div class="rounded-xl border border-neutral-200 p-4">
+                <div class="mb-3 text-sm font-medium text-neutral-900">
+                  {{ t("barangMasukDokumen") }}
+                </div>
+                <dl class="grid gap-3">
+                  <div>
+                    <dt class="text-xs text-neutral-500">{{ t("barangMasukNumber") }}</dt>
+                    <dd class="font-mono font-semibold tracking-tight text-neutral-950">
+                      {{ doc.documentNumber }}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-neutral-500">{{ t("barangMasukDate") }}</dt>
+                    <dd class="tabular-nums text-neutral-900">
+                      {{ formatLocaleDate(doc.documentDate, locale) }}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-neutral-500">{{ t("barangMasukCategory") }}</dt>
+                    <dd>
+                      <Badge
+                        v-if="doc.categoryName || doc.category"
+                        variant="outline"
+                        class="max-w-48 truncate text-neutral-700"
+                      >
+                        {{ doc.categoryName || doc.category }}
+                      </Badge>
+                      <span v-else class="text-neutral-400">—</span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-neutral-500">{{ t("barangMasukVehicle") }}</dt>
+                    <dd>
+                      <Badge
+                        v-if="doc.vehicleNumber"
+                        variant="outline"
+                        class="font-mono text-neutral-800"
+                      >
+                        {{ doc.vehicleNumber }}
+                      </Badge>
+                      <span v-else class="text-neutral-400">—</span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-neutral-500">{{ t("barangMasukSummary") }}</dt>
+                    <dd class="whitespace-pre-line text-neutral-700">
+                      {{ doc.itemSummary || "—" }}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-neutral-500">{{ t("barangMasukNotes") }}</dt>
+                    <dd class="whitespace-pre-line text-neutral-600">
+                      {{ doc.notes || "—" }}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div class="rounded-xl border border-neutral-200 p-4">
+                <div class="mb-3 text-sm font-medium text-neutral-900">
+                  {{ t("barangMasukPihak") }}
+                </div>
+                <dl class="grid gap-3">
+                  <div>
+                    <dt class="text-xs text-neutral-500">{{ t("barangMasukSupplier") }}</dt>
+                    <dd class="font-medium text-neutral-950">{{ doc.supplier || "—" }}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-neutral-500">{{ t("barangMasukReceiver") }}</dt>
+                    <dd class="text-neutral-900">{{ doc.receiverName || "—" }}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-neutral-500">{{ t("barangMasukCreatedBy") }}</dt>
+                    <dd>
+                      <div class="font-medium text-neutral-900">{{ doc.createdBy || "—" }}</div>
+                      <div class="text-xs tabular-nums text-neutral-500">
+                        {{ formatIncomingDateTime(doc.createdAt) }}
+                      </div>
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div class="rounded-xl border border-neutral-200 md:col-span-2">
+                <div class="flex flex-wrap items-center gap-2 border-b border-neutral-200 px-4 py-3">
+                  <div class="text-sm font-medium text-neutral-900">
+                    {{ t("barangMasukStok") }}
+                  </div>
+                  <Badge :class="stockSyncBadgeClass(doc.stockSyncStatus)">
+                    {{ stockSyncLabel(doc.stockSyncStatus) }}
+                  </Badge>
+                  <Badge
+                    v-if="doc.items?.length"
+                    class="border-transparent bg-sky-50 text-sky-700"
+                  >
+                    {{ t("stockMovementIn") }}
+                  </Badge>
+                </div>
+                <div v-if="doc.items?.length" class="overflow-x-auto">
+                  <table class="w-full min-w-[32rem] text-left text-sm">
+                    <thead class="bg-neutral-50 text-xs text-neutral-500">
+                      <tr>
+                        <th class="px-4 py-2 font-medium">{{ t("barangMasukSku") }}</th>
+                        <th class="px-3 py-2 font-medium">{{ t("barangMasukItemName") }}</th>
+                        <th class="px-3 py-2 text-right font-medium">{{ t("barangMasukQty") }}</th>
+                        <th class="px-3 py-2 font-medium">{{ t("barangMasukBatch") }}</th>
+                        <th class="px-4 py-2 font-medium">{{ t("barangMasukExpiry") }}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr
+                        v-for="item in doc.items"
+                        :key="item.id"
+                        class="border-t border-neutral-100"
+                      >
+                        <td class="px-4 py-2.5">
+                          <Badge
+                            v-if="item.sku"
+                            variant="outline"
+                            class="font-mono text-neutral-800"
+                          >
+                            {{ item.sku }}
+                          </Badge>
+                          <span v-else class="text-neutral-400">—</span>
+                        </td>
+                        <td class="px-3 py-2.5 font-medium text-neutral-900">
+                          {{ item.itemName || "—" }}
+                        </td>
+                        <td class="px-3 py-2.5 text-right font-mono tabular-nums">
+                          {{ item.quantity }}
+                        </td>
+                        <td class="px-3 py-2.5">
+                          <Badge
+                            v-if="item.batchNo"
+                            variant="outline"
+                            class="font-mono text-neutral-800"
+                          >
+                            {{ item.batchNo }}
+                          </Badge>
+                          <span v-else class="text-neutral-400">—</span>
+                        </td>
+                        <td class="px-4 py-2.5 tabular-nums text-neutral-700">
+                          {{
+                            item.expirationDate
+                              ? formatLocaleDate(item.expirationDate, locale)
+                              : "—"
+                          }}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p v-else class="px-4 py-3 text-sm text-neutral-500">—</p>
+              </div>
+
+              <div class="rounded-xl border border-neutral-200 p-4 md:col-span-2">
+                <div class="mb-3 text-sm font-medium text-neutral-900">
+                  {{ t("barangMasukLampiran") }}
+                </div>
+                <div class="grid gap-5 md:grid-cols-2">
+                  <div class="space-y-2">
+                    <p class="text-xs font-medium text-neutral-500">
+                      {{ t("barangMasukDeliveryPhotos") }}
+                    </p>
+                    <div
+                      v-if="doc.deliveryNotes?.length"
+                      class="grid grid-cols-2 gap-2"
+                    >
+                      <template v-for="note in doc.deliveryNotes" :key="note.storageKey">
+                        <iframe
+                          v-if="note.isPdf && note.previewUrl"
+                          :title="note.originalFileName || doc.documentNumber"
+                          :src="note.previewUrl"
+                          class="col-span-2 h-72 w-full rounded-xl border border-neutral-200"
+                        />
+                        <button
+                          v-else-if="note.previewUrl"
+                          type="button"
+                          class="overflow-hidden rounded-xl border border-neutral-200 bg-neutral-50"
+                          :aria-label="t('receivedProof')"
+                          @click="previewImageUrl = note.previewUrl"
+                        >
+                          <img
+                            :src="note.previewUrl"
+                            :alt="note.originalFileName || ''"
+                            class="aspect-[4/3] w-full object-contain"
+                          />
+                        </button>
+                      </template>
+                    </div>
+                    <p v-else class="text-sm text-neutral-400">—</p>
+                  </div>
+                  <div class="space-y-2">
+                    <p class="text-xs font-medium text-neutral-500">
+                      {{ t("barangMasukGoodsPhotos") }}
+                      <span
+                        v-if="doc.goodsPhotos?.length"
+                        class="ml-1 tabular-nums"
+                      >({{ doc.goodsPhotos.length }})</span>
+                    </p>
+                    <div
+                      v-if="doc.goodsPhotos?.length"
+                      class="grid grid-cols-2 gap-2"
+                    >
+                      <button
+                        v-for="photo in doc.goodsPhotos"
+                        :key="photo.storageKey"
+                        type="button"
+                        class="overflow-hidden rounded-xl border border-neutral-200"
+                        :disabled="!photo.previewUrl"
+                        :aria-label="t('receivedProof')"
+                        @click="photo.previewUrl && (previewImageUrl = photo.previewUrl)"
+                      >
+                        <img
+                          v-if="photo.previewUrl"
+                          :src="photo.previewUrl"
+                          :alt="photo.originalFileName || ''"
+                          class="aspect-square w-full object-cover"
+                        />
+                        <div
+                          v-if="photo.originalFileName"
+                          class="truncate px-1 py-1 text-xs text-neutral-500"
+                        >
+                          {{ photo.originalFileName }}
+                        </div>
+                      </button>
+                    </div>
+                    <p v-else class="text-sm text-neutral-400">—</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div v-if="detailItem?.workflow_linked || detailItem?.delivery_status" class="space-y-3 rounded-lg border border-neutral-200 p-3 text-sm">
         <p>{{ t("purchasingStatus") }}: {{ workflowLabel(detailItem.delivery_status || detailItem.status) }}</p>
         <p>{{ workflowLabel(detailItem.stock_status) }}</p>
         <p v-if="canCommercial">{{ t("invoiceWaiting") }}: {{ workflowLabel(detailItem.invoice_status) }}</p>
-        <div v-if="detailItem.receipts?.length" class="space-y-1">
+        <div v-if="detailItem.receipts?.length && !linkedIncomingDocs.length" class="space-y-1">
           <p class="font-medium text-neutral-900">{{ t("receiptDocs") }}</p>
           <p v-for="receipt in detailItem.receipts" :key="receipt.id" class="text-neutral-700">
             {{ receipt.document_number || receipt.document_id }} · {{ receipt.accepted_qty }}

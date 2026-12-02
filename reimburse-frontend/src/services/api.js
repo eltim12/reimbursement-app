@@ -360,4 +360,19 @@ export default {
     const response = await api.post(`/purchasing/invoices/${invoiceId}/match`, data);
     return response.data;
   },
+
+  async getPurchasingIncoming(orderId, docId) {
+    const response = await api.get(
+      `/purchasing/${orderId}/incoming/${encodeURIComponent(docId)}`,
+    );
+    return response.data;
+  },
+
+  async getPurchasingIncomingFile(orderId, docId, storageKey) {
+    const response = await api.get(
+      `/purchasing/${orderId}/incoming/${encodeURIComponent(docId)}/files/${encodeURIComponent(storageKey)}`,
+      { responseType: "blob" },
+    );
+    return response.data;
+  },
 };
