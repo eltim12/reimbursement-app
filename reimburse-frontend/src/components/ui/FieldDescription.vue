@@ -14,7 +14,7 @@ defineProps({
     data-slot="field-description"
     :class="
       cn(
-        'text-xs text-neutral-500 group-data-[invalid]/field:text-red-600',
+        'text-xs text-neutral-500 group-data-[invalid=true]/field:text-red-600',
         $props.class,
       )
     "

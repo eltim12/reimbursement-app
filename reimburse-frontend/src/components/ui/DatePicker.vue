@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { useI18n } from "@/composables/useI18n";
 
 const props = defineProps({
+  id: String,
   modelValue: {
     type: String,
     default: "",
@@ -116,16 +117,18 @@ onUnmounted(() => {
 <template>
   <div ref="rootEl" class="relative w-full">
     <Button
+      :id="id"
       type="button"
       variant="outline"
       :aria-required="required"
       :aria-invalid="invalid ? 'true' : undefined"
+      :data-invalid="invalid ? 'true' : undefined"
       :data-empty="!selectedDate"
       :class="
         cn(
           'h-11 w-full justify-start text-left font-normal data-[empty=true]:text-neutral-400',
           invalid &&
-            'border-red-500 text-neutral-900 hover:bg-red-50 focus-visible:ring-red-500',
+            'border-red-500 text-neutral-900 hover:bg-red-50 focus-visible:border-red-500 focus-visible:ring-red-500/20',
           $props.class,
         )
       "

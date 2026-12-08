@@ -20,7 +20,7 @@ import { useMinMd } from "@/composables/useMinMd";
 import DatePicker from "@/components/ui/DatePicker.vue";
 import Dialog from "@/components/ui/Dialog.vue";
 import Field from "@/components/ui/Field.vue";
-import FieldDescription from "@/components/ui/FieldDescription.vue";
+import FieldError from "@/components/ui/FieldError.vue";
 import FieldLabel from "@/components/ui/FieldLabel.vue";
 import Input from "@/components/ui/Input.vue";
 import Label from "@/components/ui/Label.vue";
@@ -188,7 +188,7 @@ const clearEntryErrors = () => {
 const clearEntryError = (field) => {
   if (!entryErrors.value[field]) return;
   entryErrors.value[field] = "";
-  // Clear blank duplicate highlights on sibling fields.
+  // Clear highlight-only duplicate markers on sibling fields.
   for (const f of ["date", "category", "note", "amount"]) {
     if (entryErrors.value[f] === " ") entryErrors.value[f] = "";
   }
@@ -506,6 +506,7 @@ const saveEntry = async () => {
         details: formatDuplicateRefs(exactMatches),
       });
       entryErrors.value.date = msg;
+      // Highlight related fields (invalid chrome only; message stays on date).
       entryErrors.value.category = " ";
       entryErrors.value.note = " ";
       entryErrors.value.amount = " ";
@@ -1182,8 +1183,9 @@ onMounted(async () => {
             class="sm:col-span-2"
             :invalid="!!entryErrors.date"
           >
-            <FieldLabel>{{ t("date") }}</FieldLabel>
+            <FieldLabel for="entry-date">{{ t("date") }}</FieldLabel>
             <DatePicker
+              id="entry-date"
               :model-value="entryForm.date"
               :placeholder="t('pickDate')"
               :invalid="!!entryErrors.date"
@@ -1195,19 +1197,17 @@ onMounted(async () => {
                 }
               "
             />
-            <FieldDescription
-              v-if="entryErrors.date?.trim()"
-              class="whitespace-pre-line"
-            >
+            <FieldError v-if="entryErrors.date?.trim()">
               {{ entryErrors.date }}
-            </FieldDescription>
+            </FieldError>
           </Field>
           <Field
             class="sm:col-span-2"
             :invalid="!!entryErrors.category"
           >
-            <FieldLabel>{{ t("category") }}</FieldLabel>
+            <FieldLabel for="entry-category">{{ t("category") }}</FieldLabel>
             <Combobox
+              id="entry-category"
               :model-value="entryForm.category"
               :items="categoryItems"
               :placeholder="t('selectCategory')"
@@ -1222,9 +1222,9 @@ onMounted(async () => {
                 }
               "
             />
-            <FieldDescription v-if="entryErrors.category?.trim()">
+            <FieldError v-if="entryErrors.category?.trim()">
               {{ entryErrors.category }}
-            </FieldDescription>
+            </FieldError>
           </Field>
           <Field
             class="sm:col-span-2"
@@ -1242,7 +1242,7 @@ onMounted(async () => {
                 class="pr-10"
                 :model-value="entryForm.note"
                 :placeholder="t('notePlaceholder')"
-                :aria-invalid="!!entryErrors.note"
+                :invalid="!!entryErrors.note"
                 @update:model-value="
                   (v) => {
                     entryForm.note = v;
@@ -1265,19 +1265,19 @@ onMounted(async () => {
                 <X class="size-3.5" />
               </button>
             </div>
-            <FieldDescription v-if="entryErrors.note?.trim()">
+            <FieldError v-if="entryErrors.note?.trim()">
               {{ entryErrors.note }}
-            </FieldDescription>
+            </FieldError>
           </Field>
           <Field>
-            <FieldLabel>{{ t("currency") }}</FieldLabel>
+            <FieldLabel for="entry-currency">{{ t("currency") }}</FieldLabel>
             <Select
               :model-value="entryForm.currency"
               :items="currencyItems"
               :placeholder="t('currency')"
               @update:model-value="handleCurrencyChange"
             >
-              <SelectTrigger>
+              <SelectTrigger id="entry-currency">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -1307,13 +1307,13 @@ onMounted(async () => {
                 class="pl-9"
                 inputmode="decimal"
                 required
-                :aria-invalid="!!entryErrors.amount"
+                :invalid="!!entryErrors.amount"
                 @update:model-value="formatAmountInput"
               />
             </div>
-            <FieldDescription v-if="entryErrors.amount?.trim()">
+            <FieldError v-if="entryErrors.amount?.trim()">
               {{ entryErrors.amount }}
-            </FieldDescription>
+            </FieldError>
           </Field>
           <div class="min-w-0 space-y-2 sm:col-span-2">
             <Label>{{ t("tableProof") }}</Label>

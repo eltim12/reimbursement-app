@@ -4,6 +4,7 @@ import { Check, ChevronsUpDown, Search, X } from "@lucide/vue";
 import { cn } from "@/lib/utils";
 
 const props = defineProps({
+  id: String,
   modelValue: {
     type: [String, Number, null],
     default: null,
@@ -151,9 +152,11 @@ onUnmounted(() => {
 <template>
   <div ref="rootEl" class="relative w-full">
     <button
+      :id="id"
       type="button"
       :disabled="disabled"
       :aria-invalid="invalid ? 'true' : undefined"
+      :data-invalid="invalid ? 'true' : undefined"
       :class="
         cn(
           'flex h-11 w-full items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-white px-3 text-left text-sm transition-colors',
@@ -161,7 +164,7 @@ onUnmounted(() => {
           'disabled:cursor-not-allowed disabled:opacity-50',
           !selectedLabel && 'text-neutral-400',
           invalid &&
-            'border-red-500 text-neutral-900 hover:bg-red-50 focus-visible:ring-red-500',
+            'border-red-500 text-neutral-900 hover:bg-red-50 focus-visible:border-red-500 focus-visible:ring-2 focus-visible:ring-red-500/20',
         )
       "
       @click="setOpen(!open)"

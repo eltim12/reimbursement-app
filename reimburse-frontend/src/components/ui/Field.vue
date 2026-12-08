@@ -12,8 +12,9 @@ defineProps({
 
 <template>
   <div
+    role="group"
     data-slot="field"
-    :data-invalid="invalid ? '' : undefined"
+    :data-invalid="invalid ? 'true' : undefined"
     :class="cn('group/field grid gap-2', $props.class)"
   >
     <slot />

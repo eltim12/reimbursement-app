@@ -16,7 +16,7 @@ defineProps({
     :for="$props.for"
     :class="
       cn(
-        'text-xs font-medium text-neutral-500 group-data-[invalid]/field:text-red-600',
+        'text-xs font-medium text-neutral-500 group-data-[invalid=true]/field:text-red-600',
         $props.class,
       )
     "
