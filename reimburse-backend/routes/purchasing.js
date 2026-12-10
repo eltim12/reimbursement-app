@@ -888,6 +888,14 @@ module.exports = function registerPurchasingRoutes({
           await workflow.decorate(db, await loadOrder(result.insertId)),
           req.user,
         );
+        try {
+          const {
+            notifyPurchaseSubmitted,
+          } = require("../services/platformNotifications");
+          void notifyPurchaseSubmitted(db, order);
+        } catch (notifyError) {
+          console.warn("purchasing notify failed", notifyError?.message || notifyError);
+        }
         res.json({ success: true, order, request: order });
       } catch (error) {
         console.error("Error creating purchasing:", error);
@@ -1184,6 +1192,19 @@ module.exports = function registerPurchasingRoutes({
           await workflow.decorate(db, await loadOrder(existing.id)),
           req.user,
         );
+        try {
+          const {
+            notifyPurchaseDecision,
+          } = require("../services/platformNotifications");
+          if (
+            existing.status !== order.status &&
+            (order.status === "approved" || order.status === "rejected")
+          ) {
+            void notifyPurchaseDecision(db, order, order.status);
+          }
+        } catch (notifyError) {
+          console.warn("purchasing notify failed", notifyError?.message || notifyError);
+        }
         res.json({ success: true, order, request: order });
       } catch (error) {
         console.error("Error updating purchasing:", error);
@@ -1231,6 +1252,26 @@ module.exports = function registerPurchasingRoutes({
         await db.query("DELETE FROM purchasing_orders WHERE id = ?", [
           existing.id,
         ]);
+        try {
+          const { postEvent } = require("../services/platformNotifications");
+          if (existing.status === "pending") {
+            void postEvent({
+              idempotencyKey: `finance:purchase:${existing.id}:cancelled:v1`,
+              module: "finance",
+              eventType: "cancelled",
+              companySlug: "whtb",
+              entityType: "purchase_order",
+              entityId: String(existing.id),
+              entityRef: existing.po_code,
+              deepLinkPath: `/purchasing`,
+              requestStatus: "cancelled",
+              recipientUserIds: [],
+              resolveApprovers: true,
+            });
+          }
+        } catch (notifyError) {
+          console.warn("purchasing notify failed", notifyError?.message || notifyError);
+        }
         res.json({ success: true, message: "Deleted" });
       } catch (error) {
         console.error("Error deleting purchasing:", error);
