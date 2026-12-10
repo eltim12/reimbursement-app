@@ -225,6 +225,24 @@ export function purchaseOrderDocument(order, units = []) {
       columnGap: 16,
       margin: [0, 0, 0, 8],
     },
+    {
+      columns: [
+        meta("Nomor penawaran", "报价单号", {
+          id: String(order?.quotation_no || "").trim() || "—",
+          zh: "",
+        }),
+        meta(
+          "Kategori",
+          "类别",
+          (() => {
+            const pair = knownPair(CATEGORY, order?.category);
+            return pair.id || pair.zh ? pair : { id: "—", zh: "" };
+          })(),
+        ),
+      ],
+      columnGap: 16,
+      margin: [0, 0, 0, 8],
+    },
   );
 
   if (

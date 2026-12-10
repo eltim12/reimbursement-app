@@ -3,9 +3,9 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
-  ChevronDown,
   ChevronRight,
   Eye,
   FileDown,
@@ -22,6 +22,11 @@ import UploadImage from "@/components/UploadImage.vue";
 import Badge from "@/components/ui/Badge.vue";
 import Button from "@/components/ui/Button.vue";
 import Card from "@/components/ui/Card.vue";
+import CardContent from "@/components/ui/CardContent.vue";
+import CardHeader from "@/components/ui/CardHeader.vue";
+import CardTitle from "@/components/ui/CardTitle.vue";
+import Fact from "@/components/ui/Fact.vue";
+import FactGrid from "@/components/ui/FactGrid.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import Combobox from "@/components/ui/Combobox.vue";
 import DataSkeleton from "@/components/ui/DataSkeleton.vue";
@@ -35,6 +40,10 @@ import SelectGroup from "@/components/ui/SelectGroup.vue";
 import SelectItem from "@/components/ui/SelectItem.vue";
 import SelectTrigger from "@/components/ui/SelectTrigger.vue";
 import SelectValue from "@/components/ui/SelectValue.vue";
+import Tabs from "@/components/ui/Tabs.vue";
+import TabsContent from "@/components/ui/TabsContent.vue";
+import TabsList from "@/components/ui/TabsList.vue";
+import TabsTrigger from "@/components/ui/TabsTrigger.vue";
 import { useCompanies } from "@/composables/useCompanies";
 import { useI18n } from "@/composables/useI18n";
 import { useToast } from "@/composables/useToast";
@@ -60,6 +69,19 @@ const { showToast } = useToast();
 const route = useRoute();
 const router = useRouter();
 const isDetailPage = computed(() => route.name === "PurchasingDetail");
+const detailTab = computed(() => {
+  const value = String(route.query.tab || "detail");
+  return ["detail", "logistics", "gudang"].includes(value) ? value : "detail";
+});
+function setDetailTab(value) {
+  const query = { ...route.query };
+  if (!value || value === "detail") delete query.tab;
+  else query.tab = value;
+  router.replace({ name: "PurchasingDetail", params: route.params, query });
+}
+const gudangLineCount = computed(() =>
+  linkedIncomingDocs.value.reduce((sum, doc) => sum + (doc.items?.length || 0), 0),
+);
 const { companyFilterItems, loadCompanies } = useCompanies();
 
 const currentUser = computed(() => {
@@ -298,6 +320,22 @@ const labelStatus = (v) =>
 
 const formatQtyUnit = (item) =>
   `${item.quantity} ${labelUnit(item.unit)}`;
+
+const detailPartyLine = (order) => {
+  const parts = [];
+  if (order?.requestor_name) parts.push(order.requestor_name);
+  if (order?.request_date) parts.push(formatLocaleDate(order.request_date, locale.value));
+  return parts.join(" · ");
+};
+
+const detailSuppliers = (order) => {
+  const names = [];
+  for (const item of order?.items || []) {
+    const name = String(item.supplier || "").trim();
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names;
+};
 
 /** Show ID or ZH line from stored bilingual text based on UI language. */
 const displayLocalized = (text) => {
@@ -2335,39 +2373,55 @@ watch(
     </Dialog>
 
     <!-- Detail PO -->
-    <div v-if="isDetailPage" class="space-y-6">
-      <div v-if="loading && !detailItem" class="space-y-3" aria-busy="true">
-        <DataSkeleton variant="cards" :rows="4" />
-      </div>
-      <div v-else-if="detailItem" class="space-y-5">
-        <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-          <div class="space-y-2">
-            <h1 class="font-mono text-2xl font-semibold tracking-tight text-neutral-900">
-              {{ detailItem.po_code }}
-            </h1>
-            <div class="flex flex-wrap items-center gap-2">
-              <Badge :class="statusBadgeClass(detailItem.status)">
-                {{ labelStatus(detailItem.status) }}
-              </Badge>
-              <Badge :class="urgencyBadgeClass(detailItem.urgency)">
-                {{ labelUrgency(detailItem.urgency) }}
-              </Badge>
-              <Badge v-if="detailItem.category" variant="outline">
-                {{ detailItem.category === "mixed" ? t("purchasingCatMixed") : labelCategory(detailItem.category) }}
-              </Badge>
-              <span v-if="detailItem.quotation_no" class="text-sm text-neutral-600">
-                {{ t("quotationNo") }}
-                <span class="font-mono text-neutral-900">{{ detailItem.quotation_no }}</span>
+    <div v-if="isDetailPage" class="mx-auto flex w-full max-w-5xl flex-col gap-5">
+      <header class="space-y-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          class="-ml-2 h-8 px-2.5 text-neutral-600"
+          @click="router.push({ name: 'Purchasing' })"
+        >
+          <ArrowLeft class="h-4 w-4" />
+          {{ t("navPurchasing") }}
+        </Button>
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h1 class="text-2xl font-semibold tracking-tight text-neutral-900">
+              <span v-if="detailItem" class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span class="font-mono tracking-tight">{{ detailItem.po_code }}</span>
+                <span class="flex flex-wrap items-center gap-1.5">
+                  <Badge :class="statusBadgeClass(detailItem.status)">
+                    {{ labelStatus(detailItem.status) }}
+                  </Badge>
+                  <Badge :class="urgencyBadgeClass(detailItem.urgency)">
+                    {{ labelUrgency(detailItem.urgency) }}
+                  </Badge>
+                </span>
               </span>
-            </div>
+              <span
+                v-else-if="loading"
+                class="inline-block h-8 w-56 animate-pulse rounded-md bg-neutral-200"
+                aria-hidden="true"
+              />
+              <span v-else>{{ t("navPurchasing") }}</span>
+            </h1>
+            <p v-if="detailItem" class="mt-1 text-sm text-neutral-500">
+              {{ detailPartyLine(detailItem) }}
+            </p>
           </div>
-          <div class="flex flex-wrap gap-2">
-            <Button variant="outline" class="h-11" @click="router.push({ name: 'Purchasing' })">
-              {{ t("back") }}
+          <div v-if="detailItem" class="flex shrink-0 flex-wrap items-center gap-2">
+            <Button
+              v-if="canManageStatus && detailItem.status !== 'received'"
+              size="sm"
+              class="h-8"
+              @click="startStatusEdit"
+            >
+              {{ t("updateStatus") }}
             </Button>
             <Button
               variant="outline"
-              class="h-11"
+              size="sm"
+              class="h-8"
               :loading="exportingPoId === detailItem.id"
               :disabled="exportingPoId !== null && exportingPoId !== detailItem.id"
               @click="exportPo(detailItem)"
@@ -2378,80 +2432,150 @@ watch(
             <Button
               v-if="canEditRow(detailItem)"
               variant="outline"
-              class="h-11"
+              size="sm"
+              class="h-8"
               @click="openEdit(detailItem)"
             >
+              <Pencil class="h-4 w-4" />
               {{ t("editPurchasing") }}
             </Button>
-            <Button
-              v-if="canManageStatus && detailItem.status !== 'received'"
-              class="h-11"
-              @click="startStatusEdit"
-            >
-              {{ t("updateStatus") }}
-            </Button>
           </div>
         </div>
+      </header>
 
-        <div
-          v-if="detailItem.note"
-          class="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3"
-        >
-          <div class="text-xs text-neutral-500">{{ t("poNote") }}</div>
-          <div class="font-medium text-neutral-900 whitespace-pre-line">
-            {{ displayLocalized(detailItem.note) || detailItem.note }}
-          </div>
+      <div
+        v-if="loading && !detailItem"
+        class="grid gap-4 md:grid-cols-2"
+        aria-busy="true"
+      >
+        <p class="sr-only" role="status">{{ t("loading") }}</p>
+        <DataSkeleton variant="cards" :rows="2" />
+      </div>
+
+      <template v-else-if="detailItem">
+        <Tabs :model-value="detailTab" @update:model-value="setDetailTab">
+          <TabsList>
+            <TabsTrigger value="detail">{{ t("poTabDetail") }}</TabsTrigger>
+            <TabsTrigger value="logistics">
+              {{ t("poTabLogistics") }}
+              <span class="rounded-full bg-neutral-200/80 px-1.5 text-[10px] font-semibold tabular-nums text-neutral-700">
+                {{ linkedIncomingDocs.length }}
+              </span>
+            </TabsTrigger>
+            <TabsTrigger value="gudang">
+              {{ t("poTabGudang") }}
+              <span class="rounded-full bg-neutral-200/80 px-1.5 text-[10px] font-semibold tabular-nums text-neutral-700">
+                {{ gudangLineCount }}
+              </span>
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="detail" class="mt-3 flex flex-col gap-4">
+        <div class="grid gap-4 md:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle>{{ t("barangMasukDokumen") }}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <FactGrid>
+                <Fact :label="t('poCode')">
+                  <span class="font-mono font-semibold tracking-tight">{{ detailItem.po_code }}</span>
+                </Fact>
+                <Fact :label="t('requestDate')">
+                  <span class="tabular-nums">{{ formatLocaleDate(detailItem.request_date, locale) }}</span>
+                </Fact>
+                <Fact :label="t('purchasingCategory')">
+                  <Badge v-if="detailItem.category" variant="outline">
+                    {{ detailItem.category === "mixed" ? t("purchasingCatMixed") : labelCategory(detailItem.category) }}
+                  </Badge>
+                  <span v-else class="text-neutral-400">—</span>
+                </Fact>
+                <Fact :label="t('urgency')">
+                  <Badge :class="urgencyBadgeClass(detailItem.urgency)">
+                    {{ labelUrgency(detailItem.urgency) }}
+                  </Badge>
+                </Fact>
+                <Fact :label="t('quotationNo')">
+                  <span v-if="detailItem.quotation_no" class="font-mono font-semibold tracking-tight">
+                    {{ detailItem.quotation_no }}
+                  </span>
+                  <span v-else class="text-neutral-400">—</span>
+                </Fact>
+                <Fact :label="t('purchasingStatus')">
+                  <Badge :class="statusBadgeClass(detailItem.status)">
+                    {{ labelStatus(detailItem.status) }}
+                  </Badge>
+                </Fact>
+                <Fact :label="t('poNote')" wide>
+                  <span
+                    v-if="displayLocalized(detailItem.note) || detailItem.note"
+                    class="whitespace-pre-line text-neutral-700"
+                  >{{ displayLocalized(detailItem.note) || detailItem.note }}</span>
+                  <span v-else class="text-neutral-400">—</span>
+                </Fact>
+              </FactGrid>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>{{ t("barangMasukPihak") }}</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <FactGrid>
+                <Fact :label="t('requestor')" wide>
+                  <span class="font-medium">{{ detailItem.requestor_name || "—" }}</span>
+                  <span v-if="detailItem.requestor_email" class="block text-xs text-neutral-500">
+                    {{ detailItem.requestor_email }}
+                  </span>
+                </Fact>
+                <Fact
+                  v-if="detailItem.created_by_id && detailItem.created_by_id !== detailItem.requestor_id"
+                  :label="t('submittedBy')"
+                  wide
+                >
+                  <span class="font-medium">{{ detailItem.created_by_name || "—" }}</span>
+                </Fact>
+                <Fact :label="t('supplier')" wide>
+                  <span v-if="detailSuppliers(detailItem).length" class="font-medium">
+                    {{ detailSuppliers(detailItem).join(" · ") }}
+                  </span>
+                  <span v-else class="text-neutral-400">—</span>
+                </Fact>
+              </FactGrid>
+            </CardContent>
+          </Card>
         </div>
 
-        <div class="grid gap-3 sm:grid-cols-2">
-          <div>
-            <div class="text-xs text-neutral-500">{{ t("requestDate") }}</div>
-            <div class="font-mono">{{ detailItem.request_date }}</div>
-          </div>
-          <div>
-            <div class="text-xs text-neutral-500">{{ t("requestor") }}</div>
-            <div>{{ detailItem.requestor_name || "—" }}</div>
-            <div class="text-xs text-neutral-500">
-              {{ detailItem.requestor_email }}
-            </div>
-          </div>
-          <div
-            v-if="
-              detailItem.created_by_id &&
-              detailItem.created_by_id !== detailItem.requestor_id
-            "
-          >
-            <div class="text-xs text-neutral-500">{{ t("submittedBy") }}</div>
-            <div>{{ detailItem.created_by_name || "—" }}</div>
-          </div>
-        </div>
-
-        <div class="space-y-2">
-          <div class="text-sm font-medium text-neutral-900">
-            {{ t("items") }}
-            <span class="font-normal text-neutral-500">
-              ({{ itemCountLabel(detailItem.items?.length || 0) }})
-            </span>
-          </div>
-          <div class="overflow-x-auto rounded-xl border border-neutral-200">
+        <Card>
+          <CardHeader>
+            <CardTitle class="flex flex-wrap items-center gap-2">
+              {{ t("items") }}
+              <span class="rounded-full bg-neutral-200/80 px-1.5 text-[11px] font-semibold tabular-nums text-neutral-700">
+                {{ detailItem.items?.length || 0 }}
+              </span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent class="px-0">
+            <div class="overflow-x-auto">
             <table class="w-full min-w-[40rem] text-left text-sm">
-              <thead class="bg-neutral-50 text-xs text-neutral-500">
-                <tr>
-                  <th class="px-3 py-2 font-medium">#</th>
-                  <th class="px-3 py-2 font-medium">{{ t("itemName") }}</th>
-                  <th class="px-3 py-2 font-medium">{{ t("quantity") }}</th>
-                  <th class="px-3 py-2 font-medium">{{ t("supplier") }}</th>
-                  <th class="px-3 py-2 font-medium">{{ t("purchasingStatus") }}</th>
-                  <th class="px-3 py-2 font-medium">{{ t("purchasingPicture") }}</th>
+              <thead class="text-xs text-neutral-500">
+                <tr class="border-b border-neutral-200">
+                  <th class="px-6 py-2 text-left font-medium">#</th>
+                  <th class="px-3 py-2 text-left font-medium">{{ t("itemName") }}</th>
+                  <th class="px-3 py-2 text-right font-medium">{{ t("quantity") }}</th>
+                  <th class="px-3 py-2 text-left font-medium">{{ t("supplier") }}</th>
+                  <th class="px-3 py-2 text-left font-medium">{{ t("purchasingStatus") }}</th>
+                  <th class="px-6 py-2 text-left font-medium">{{ t("purchasingPicture") }}</th>
                 </tr>
               </thead>
               <tbody>
                 <tr
                   v-for="(item, idx) in detailItem.items || []"
                   :key="item.id || idx"
-                  class="border-t border-neutral-100"
+                  class="border-b border-neutral-100 last:border-0"
                 >
-                  <td class="px-3 py-2.5 text-neutral-500">{{ idx + 1 }}</td>
+                  <td class="px-6 py-2.5 tabular-nums text-neutral-500">{{ idx + 1 }}</td>
                   <td class="px-3 py-2.5">
                     <div class="font-medium">
                       {{ displayLocalized(item.item_name) }}
@@ -2469,8 +2593,9 @@ watch(
                       {{ displayLocalized(item.note) }}
                     </div>
                   </td>
-                  <td class="whitespace-nowrap px-3 py-2.5 font-mono">
-                    {{ formatQtyUnit(item) }}
+                  <td class="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                    {{ item.quantity }}
+                    <span class="text-neutral-500">{{ labelUnit(item.unit) }}</span>
                   </td>
                   <td class="px-3 py-2.5 text-neutral-700">
                     {{ item.supplier || "—" }}
@@ -2480,7 +2605,7 @@ watch(
                       {{ labelStatus(item.status) }}
                     </Badge>
                   </td>
-                  <td class="px-3 py-2.5">
+                  <td class="px-6 py-2.5">
                     <div class="flex gap-2">
                       <button
                         v-if="getImageUrl(item.picture)"
@@ -2515,54 +2640,55 @@ watch(
                 </tr>
               </tbody>
             </table>
-          </div>
-        </div>
+            </div>
+          </CardContent>
+        </Card>
+          </TabsContent>
 
-        <div
-          v-if="linkedIncomingLoading || linkedIncomingError || linkedIncomingDocs.length"
-          class="space-y-3"
-        >
-          <div class="text-sm font-medium text-neutral-900">
-            {{ t("barangMasukDetail") }}
-          </div>
+          <TabsContent value="logistics" class="mt-3 flex flex-col gap-5">
           <DataSkeleton v-if="linkedIncomingLoading" variant="cards" :rows="2" />
           <p v-else-if="linkedIncomingError" class="text-sm text-neutral-500">
             {{ linkedIncomingError }}
           </p>
-          <details
+          <p v-else-if="!linkedIncomingDocs.length" class="text-sm text-neutral-400">—</p>
+          <section
             v-for="doc in linkedIncomingDocs"
             :key="doc.id"
-            class="rounded-xl border border-neutral-200 bg-white"
+            class="flex flex-col gap-4"
           >
-            <summary class="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
-              <ChevronDown class="h-4 w-4 text-neutral-500" />
-              <Badge :class="stockSyncBadgeClass(doc.stockSyncStatus)">
-                {{ stockSyncLabel(doc.stockSyncStatus) }}
-              </Badge>
-              <span class="text-sm font-medium text-neutral-900">{{ doc.receiverName || "—" }}</span>
-              <span class="text-sm text-neutral-600">{{ doc.supplier || "—" }}</span>
-            </summary>
-            <div class="grid gap-4 border-t border-neutral-200 p-4 md:grid-cols-2">
-              <div class="rounded-xl border border-neutral-200 p-4">
-                <div class="mb-3 text-sm font-medium text-neutral-900">
-                  {{ t("barangMasukDokumen") }}
-                </div>
-                <dl class="grid gap-3">
-                  <div>
-                    <dt class="text-xs text-neutral-500">{{ t("barangMasukNumber") }}</dt>
-                    <dd class="font-mono font-semibold tracking-tight text-neutral-950">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-3">
+                <h2 class="font-mono text-lg font-semibold tracking-tight text-neutral-900">
+                  {{ doc.documentNumber }}
+                </h2>
+                <Badge :class="stockSyncBadgeClass(doc.stockSyncStatus)">
+                  {{ stockSyncLabel(doc.stockSyncStatus) }}
+                </Badge>
+              </div>
+              <p class="mt-1 text-sm text-neutral-500">
+                {{ doc.receiverName || "—" }}
+                <span aria-hidden="true"> · </span>
+                {{ doc.supplier || "—" }}
+              </p>
+            </div>
+            <div class="grid gap-4 md:grid-cols-2">
+              <Card>
+                <CardHeader>
+                  <CardTitle>{{ t("barangMasukDokumen") }}</CardTitle>
+                </CardHeader>
+                <CardContent>
+                <FactGrid>
+                  <Fact :label="t('barangMasukNumber')">
+                    <span class="font-mono font-semibold tracking-tight">
                       {{ doc.documentNumber }}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-xs text-neutral-500">{{ t("barangMasukDate") }}</dt>
-                    <dd class="tabular-nums text-neutral-900">
+                    </span>
+                  </Fact>
+                  <Fact :label="t('barangMasukDate')">
+                    <span class="tabular-nums">
                       {{ formatLocaleDate(doc.documentDate, locale) }}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-xs text-neutral-500">{{ t("barangMasukCategory") }}</dt>
-                    <dd>
+                    </span>
+                  </Fact>
+                  <Fact :label="t('barangMasukCategory')">
                       <Badge
                         v-if="doc.categoryName || doc.category"
                         variant="outline"
@@ -2571,11 +2697,8 @@ watch(
                         {{ doc.categoryName || doc.category }}
                       </Badge>
                       <span v-else class="text-neutral-400">—</span>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-xs text-neutral-500">{{ t("barangMasukVehicle") }}</dt>
-                    <dd>
+                  </Fact>
+                  <Fact :label="t('barangMasukVehicle')">
                       <Badge
                         v-if="doc.vehicleNumber"
                         variant="outline"
@@ -2584,124 +2707,50 @@ watch(
                         {{ doc.vehicleNumber }}
                       </Badge>
                       <span v-else class="text-neutral-400">—</span>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-xs text-neutral-500">{{ t("barangMasukSummary") }}</dt>
-                    <dd class="whitespace-pre-line text-neutral-700">
-                      {{ doc.itemSummary || "—" }}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt class="text-xs text-neutral-500">{{ t("barangMasukNotes") }}</dt>
-                    <dd class="whitespace-pre-line text-neutral-600">
-                      {{ doc.notes || "—" }}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
+                  </Fact>
+                  <Fact :label="t('barangMasukSummary')" wide>
+                    <span v-if="doc.itemSummary" class="whitespace-pre-line text-neutral-700">
+                      {{ doc.itemSummary }}
+                    </span>
+                    <span v-else class="text-neutral-400">—</span>
+                  </Fact>
+                  <Fact :label="t('barangMasukNotes')" wide>
+                    <span v-if="doc.notes" class="whitespace-pre-line text-neutral-600">
+                      {{ doc.notes }}
+                    </span>
+                    <span v-else class="text-neutral-400">—</span>
+                  </Fact>
+                </FactGrid>
+                </CardContent>
+              </Card>
 
-              <div class="rounded-xl border border-neutral-200 p-4">
-                <div class="mb-3 text-sm font-medium text-neutral-900">
-                  {{ t("barangMasukPihak") }}
-                </div>
-                <dl class="grid gap-3">
-                  <div>
-                    <dt class="text-xs text-neutral-500">{{ t("barangMasukSupplier") }}</dt>
-                    <dd class="font-medium text-neutral-950">{{ doc.supplier || "—" }}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-xs text-neutral-500">{{ t("barangMasukReceiver") }}</dt>
-                    <dd class="text-neutral-900">{{ doc.receiverName || "—" }}</dd>
-                  </div>
-                  <div>
-                    <dt class="text-xs text-neutral-500">{{ t("barangMasukCreatedBy") }}</dt>
-                    <dd>
-                      <div class="font-medium text-neutral-900">{{ doc.createdBy || "—" }}</div>
-                      <div class="text-xs tabular-nums text-neutral-500">
+              <Card>
+                <CardHeader>
+                  <CardTitle>{{ t("barangMasukPihak") }}</CardTitle>
+                </CardHeader>
+                <CardContent>
+                <FactGrid>
+                  <Fact :label="t('barangMasukSupplier')" wide>
+                    <span class="font-medium">{{ doc.supplier || "—" }}</span>
+                  </Fact>
+                  <Fact :label="t('barangMasukReceiver')">
+                    {{ doc.receiverName || "—" }}
+                  </Fact>
+                  <Fact :label="t('barangMasukCreatedBy')">
+                      <span class="font-medium">{{ doc.createdBy || "—" }}</span>
+                      <span class="block text-xs tabular-nums text-neutral-500">
                         {{ formatIncomingDateTime(doc.createdAt) }}
-                      </div>
-                    </dd>
-                  </div>
-                </dl>
-              </div>
+                      </span>
+                  </Fact>
+                </FactGrid>
+                </CardContent>
+              </Card>
 
-              <div class="rounded-xl border border-neutral-200 md:col-span-2">
-                <div class="flex flex-wrap items-center gap-2 border-b border-neutral-200 px-4 py-3">
-                  <div class="text-sm font-medium text-neutral-900">
-                    {{ t("barangMasukStok") }}
-                  </div>
-                  <Badge :class="stockSyncBadgeClass(doc.stockSyncStatus)">
-                    {{ stockSyncLabel(doc.stockSyncStatus) }}
-                  </Badge>
-                  <Badge
-                    v-if="doc.items?.length"
-                    class="border-transparent bg-sky-50 text-sky-700"
-                  >
-                    {{ t("stockMovementIn") }}
-                  </Badge>
-                </div>
-                <div v-if="doc.items?.length" class="overflow-x-auto">
-                  <table class="w-full min-w-[32rem] text-left text-sm">
-                    <thead class="bg-neutral-50 text-xs text-neutral-500">
-                      <tr>
-                        <th class="px-4 py-2 font-medium">{{ t("barangMasukSku") }}</th>
-                        <th class="px-3 py-2 font-medium">{{ t("barangMasukItemName") }}</th>
-                        <th class="px-3 py-2 text-right font-medium">{{ t("barangMasukQty") }}</th>
-                        <th class="px-3 py-2 font-medium">{{ t("barangMasukBatch") }}</th>
-                        <th class="px-4 py-2 font-medium">{{ t("barangMasukExpiry") }}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr
-                        v-for="item in doc.items"
-                        :key="item.id"
-                        class="border-t border-neutral-100"
-                      >
-                        <td class="px-4 py-2.5">
-                          <Badge
-                            v-if="item.sku"
-                            variant="outline"
-                            class="font-mono text-neutral-800"
-                          >
-                            {{ item.sku }}
-                          </Badge>
-                          <span v-else class="text-neutral-400">—</span>
-                        </td>
-                        <td class="px-3 py-2.5 font-medium text-neutral-900">
-                          {{ item.itemName || "—" }}
-                        </td>
-                        <td class="px-3 py-2.5 text-right font-mono tabular-nums">
-                          {{ item.quantity }}
-                        </td>
-                        <td class="px-3 py-2.5">
-                          <Badge
-                            v-if="item.batchNo"
-                            variant="outline"
-                            class="font-mono text-neutral-800"
-                          >
-                            {{ item.batchNo }}
-                          </Badge>
-                          <span v-else class="text-neutral-400">—</span>
-                        </td>
-                        <td class="px-4 py-2.5 tabular-nums text-neutral-700">
-                          {{
-                            item.expirationDate
-                              ? formatLocaleDate(item.expirationDate, locale)
-                              : "—"
-                          }}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-                <p v-else class="px-4 py-3 text-sm text-neutral-500">—</p>
-              </div>
-
-              <div class="rounded-xl border border-neutral-200 p-4 md:col-span-2">
-                <div class="mb-3 text-sm font-medium text-neutral-900">
-                  {{ t("barangMasukLampiran") }}
-                </div>
+              <Card class="md:col-span-2">
+                <CardHeader>
+                  <CardTitle>{{ t("barangMasukLampiran") }}</CardTitle>
+                </CardHeader>
+                <CardContent>
                 <div class="grid gap-5 md:grid-cols-2">
                   <div class="space-y-2">
                     <p class="text-xs font-medium text-neutral-500">
@@ -2773,20 +2822,88 @@ watch(
                     <p v-else class="text-sm text-neutral-400">—</p>
                   </div>
                 </div>
-              </div>
+                </CardContent>
+              </Card>
             </div>
-          </details>
-        </div>
-      </div>
+          </section>
+          </TabsContent>
 
-      <div
-        v-if="canCommercial && (detailItem?.workflow_linked || detailItem?.delivery_status)"
-        class="space-y-3 rounded-xl border border-neutral-200 p-4 text-sm"
-      >
-        <p class="font-medium text-neutral-900">{{ t("supplierInvoice") }}</p>
+          <TabsContent value="gudang" class="mt-3 flex flex-col gap-4">
+            <DataSkeleton v-if="linkedIncomingLoading" variant="cards" :rows="2" />
+            <p v-else-if="linkedIncomingError" class="text-sm text-neutral-500">
+              {{ linkedIncomingError }}
+            </p>
+            <p v-else-if="!linkedIncomingDocs.length" class="text-sm text-neutral-400">—</p>
+            <Card v-for="doc in linkedIncomingDocs" :key="`stock-${doc.id}`">
+              <CardHeader>
+                <CardTitle class="flex flex-wrap items-center gap-2">
+                  <span class="font-mono tracking-tight">{{ doc.documentNumber }}</span>
+                  <Badge :class="stockSyncBadgeClass(doc.stockSyncStatus)">
+                    {{ stockSyncLabel(doc.stockSyncStatus) }}
+                  </Badge>
+                  <Badge
+                    v-if="doc.items?.length"
+                    class="border-transparent bg-sky-50 text-sky-700"
+                  >
+                    {{ t("stockMovementIn") }}
+                  </Badge>
+                </CardTitle>
+              </CardHeader>
+              <CardContent class="px-0">
+                <div v-if="doc.items?.length" class="overflow-x-auto">
+                  <table class="w-full min-w-[32rem] text-left text-sm">
+                    <thead class="text-xs text-neutral-500">
+                      <tr class="border-b border-neutral-200">
+                        <th class="px-6 py-2 text-left font-medium">{{ t("barangMasukSku") }}</th>
+                        <th class="px-3 py-2 text-left font-medium">{{ t("barangMasukItemName") }}</th>
+                        <th class="px-3 py-2 text-right font-medium">{{ t("barangMasukQty") }}</th>
+                        <th class="px-3 py-2 text-left font-medium">{{ t("barangMasukBatch") }}</th>
+                        <th class="px-6 py-2 text-left font-medium">{{ t("barangMasukExpiry") }}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr
+                        v-for="item in doc.items"
+                        :key="item.id"
+                        class="border-b border-neutral-100 last:border-0"
+                      >
+                        <td class="px-6 py-2.5">
+                          <Badge v-if="item.sku" variant="outline" class="font-mono text-neutral-800">
+                            {{ item.sku }}
+                          </Badge>
+                          <span v-else class="text-neutral-400">—</span>
+                        </td>
+                        <td class="px-3 py-2.5 font-medium text-neutral-900">{{ item.itemName || "—" }}</td>
+                        <td class="px-3 py-2.5 text-right font-mono tabular-nums">{{ item.quantity }}</td>
+                        <td class="px-3 py-2.5">
+                          <Badge v-if="item.batchNo" variant="outline" class="font-mono text-neutral-800">
+                            {{ item.batchNo }}
+                          </Badge>
+                          <span v-else class="text-neutral-400">—</span>
+                        </td>
+                        <td class="px-6 py-2.5 tabular-nums text-neutral-700">
+                          {{ item.expirationDate ? formatLocaleDate(item.expirationDate, locale) : "—" }}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p v-else class="px-6 pb-2 text-sm text-neutral-400">—</p>
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+
+        <Card
+          v-if="detailTab === 'detail' && canCommercial && (detailItem.workflow_linked || detailItem.delivery_status)"
+        >
+          <CardHeader>
+            <CardTitle>{{ t("supplierInvoice") }}</CardTitle>
+          </CardHeader>
+          <CardContent class="space-y-4 text-sm">
         <p class="text-neutral-600">{{ t("invoiceWaiting") }}: {{ workflowLabel(detailItem.invoice_status) }}</p>
-        <div class="space-y-3 border-t border-neutral-200 pt-3">
-          <div v-for="invoice in detailItem.invoices || []" :key="invoice.id" class="space-y-2 rounded-lg bg-neutral-50 p-3">
+        <div class="space-y-4">
+          <div v-for="invoice in detailItem.invoices || []" :key="invoice.id" class="space-y-3 border-b border-neutral-200 pb-4">
             <div class="flex flex-wrap items-center gap-2">
               <p class="font-medium text-neutral-900">{{ invoice.invoice_number }} · {{ workflowLabel(invoice.status) }}</p>
               <Button
@@ -2868,17 +2985,29 @@ watch(
             </Button>
           </div>
         </div>
-      </div>
-      <div
-        v-if="canFullEdit && detailItem?.items?.some((item) => item.status === 'approved')"
-        class="grid gap-2 sm:grid-cols-2"
-      >
-        <Input v-model="placeSupplier" :placeholder="t('supplier')" class="h-11" />
-        <Input v-model="placeDestination" :placeholder="t('destination')" class="h-11" />
-        <Button class="h-11 sm:col-span-2" :loading="placingOrder" @click="placeLinkedOrder">
-          {{ t("placeOrder") }}
-        </Button>
-      </div>
+          </CardContent>
+        </Card>
+        <Card
+          v-if="detailTab === 'detail' && canFullEdit && detailItem.items?.some((item) => item.status === 'approved')"
+        >
+          <CardHeader>
+            <CardTitle>{{ t("placeOrder") }}</CardTitle>
+          </CardHeader>
+          <CardContent class="grid gap-3 sm:grid-cols-2">
+            <div class="space-y-2">
+              <Label>{{ t("supplier") }}</Label>
+              <Input v-model="placeSupplier" class="h-11" />
+            </div>
+            <div class="space-y-2">
+              <Label>{{ t("destination") }}</Label>
+              <Input v-model="placeDestination" class="h-11" />
+            </div>
+            <Button class="h-11 sm:col-span-2" :loading="placingOrder" @click="placeLinkedOrder">
+              {{ t("placeOrder") }}
+            </Button>
+          </CardContent>
+        </Card>
+      </template>
     </div>
 
     <!-- Perbarui status PO -->
