@@ -144,6 +144,14 @@ function deriveStoredOrderStatus(itemStatuses) {
   return "partial";
 }
 
+/** Same company even when the PO lines differ by case or spaces. */
+function supplierKey(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u3400-\u9fff]+/g, "");
+}
+
 function planReceipt(lines, posts, body) {
   const submissionId = String(body?.submissionId || "").trim();
   if (!submissionId) return { error: "submissionId is required" };
@@ -160,7 +168,9 @@ function planReceipt(lines, posts, body) {
     if (!line.workflowLinked || line.fulfillment === "service") {
       return { error: `Line ${line.id} is not open for logistics receiving` };
     }
-    if (line.supplier && body.supplier && String(line.supplier).trim() !== String(body.supplier).trim()) {
+    const lineSupplier = supplierKey(line.supplier);
+    const documentSupplier = supplierKey(body.supplier);
+    if (lineSupplier && documentSupplier && lineSupplier !== documentSupplier) {
       return { error: `Line ${line.id} belongs to a different supplier` };
     }
     const batchNo = String(raw.batchNo || "").trim();

@@ -87,6 +87,42 @@ test("split receipts move delivery from partial to received and stock posts once
   assert.equal(retry.apply.length, 0);
 });
 
+test("a receipt accepts the same supplier when only case or spacing differs", () => {
+  const glass = line({
+    id: 422,
+    workflowLinked: true,
+    orderedQty: 30,
+    supplier: "Mulia glass",
+  });
+  const matched = flow.planReceipt([glass], [], {
+    submissionId: "sub-supplier",
+    supplier: "Mulia Glass",
+    lines: [{ poLineId: 422, arriving: 30, accepted: 30, rejected: 0, inspection: 0 }],
+  });
+  assert.equal(matched.error, undefined);
+  assert.equal(matched.apply.length, 1);
+
+  const spaced = line({
+    id: 409,
+    workflowLinked: true,
+    orderedQty: 3,
+    supplier: "PTMulia Glass",
+  });
+  const spacedMatch = flow.planReceipt([spaced], [], {
+    submissionId: "sub-supplier-2",
+    supplier: "PT Mulia Glass",
+    lines: [{ poLineId: 409, arriving: 3, accepted: 3, rejected: 0, inspection: 0 }],
+  });
+  assert.equal(spacedMatch.error, undefined);
+
+  const other = flow.planReceipt([glass], [], {
+    submissionId: "sub-supplier-3",
+    supplier: "PT KURITA INDONESIA",
+    lines: [{ poLineId: 422, arriving: 30, accepted: 30, rejected: 0, inspection: 0 }],
+  });
+  assert.equal(other.error, "Line 422 belongs to a different supplier");
+});
+
 test("concurrent over-receipt is an exception and damaged qty does not enter stock", () => {
   const ordered = line({ workflowLinked: true, orderedQty: 100, acceptedQty: 60 });
   const result = flow.planReceipt([ordered], [], {
