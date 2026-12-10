@@ -31,6 +31,8 @@ const props = defineProps({
   /** When true, parent owns filtering (server search); emit `search` on query change. */
   remote: Boolean,
   loading: Boolean,
+  /** Let the typed text become the value when it is not already in the list. */
+  creatable: Boolean,
 });
 
 const emit = defineEmits(["update:modelValue", "search"]);
@@ -52,12 +54,23 @@ const filteredItems = computed(() => {
   const q = query.value.trim().toLowerCase();
   if (!q) return props.items;
   return props.items.filter((item) => {
-    const hay = [item.label, item.value, item.id, item.zh]
+    const hay = [item.label, item.value, item.id, item.zh, item.description]
       .filter(Boolean)
       .join(" ")
       .toLowerCase();
     return hay.includes(q);
   });
+});
+
+const visibleItems = computed(() => {
+  const items = filteredItems.value;
+  const typed = query.value.trim();
+  if (!props.creatable || !typed) return items;
+  const known = items.some(
+    (item) => String(item.label || item.value || "").trim().toLowerCase() === typed.toLowerCase(),
+  );
+  if (known) return items;
+  return [{ value: typed, label: typed, created: true }, ...items];
 });
 
 const emitSearch = (value) => {
@@ -207,8 +220,8 @@ onUnmounted(() => {
         </div>
         <div class="max-h-56 overflow-y-auto p-1">
           <button
-            v-for="item in filteredItems"
-            :key="item.value"
+            v-for="item in visibleItems"
+            :key="`${item.created ? 'new:' : ''}${item.value}`"
             type="button"
             class="flex w-full items-start gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-neutral-100"
             @click="selectItem(item.value)"
@@ -219,10 +232,15 @@ onUnmounted(() => {
                 modelValue === item.value ? 'opacity-100' : 'opacity-0'
               "
             />
-            <span class="min-w-0 flex-1 leading-snug">{{ item.label }}</span>
+            <span class="min-w-0 flex-1 leading-snug">
+              {{ item.label }}
+              <span v-if="item.description" class="mt-0.5 block text-xs text-neutral-500">
+                {{ item.description }}
+              </span>
+            </span>
           </button>
           <div
-            v-if="filteredItems.length === 0"
+            v-if="visibleItems.length === 0"
             class="px-3 py-6 text-center text-sm text-neutral-500"
           >
             {{ loading ? "…" : emptyText }}

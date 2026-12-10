@@ -13,6 +13,7 @@ import {
   Users,
   Building2,
   ShoppingCart,
+  Store,
   LayoutGrid,
   PanelLeft,
   X,
@@ -133,6 +134,12 @@ const navItems = computed(() => {
         exact: true,
       },
       {
+        to: "/suppliers",
+        label: t("navSuppliers"),
+        icon: Store,
+        exact: false,
+      },
+      {
         to: "/categories",
         label: t("navCategories"),
         icon: Tags,
@@ -177,6 +184,12 @@ const navItems = computed(() => {
       label: t("navPurchasing"),
       icon: ShoppingCart,
       exact: true,
+    });
+    items.push({
+      to: "/suppliers",
+      label: t("navSuppliers"),
+      icon: Store,
+      exact: false,
     });
   }
   if (canViewCategories.value) {

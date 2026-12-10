@@ -196,6 +196,55 @@ function emptyForm() {
 
 const form = ref(emptyForm());
 const existingReceivedProof = ref([]);
+const supplierMode = ref("all");
+const sharedSupplier = ref("");
+const supplierItems = ref([]);
+const suppliersLoading = ref(false);
+
+function supplierParams() {
+  const params = {};
+  if (isSuperadmin.value && companyFilter.value) {
+    params.companyId = companyFilter.value;
+  }
+  return params;
+}
+
+async function loadSupplierSuggestions(search = "") {
+  try {
+    suppliersLoading.value = true;
+    const response = await api.getSupplierSuggestions({
+      ...supplierParams(),
+      search,
+    });
+    supplierItems.value = (response.suppliers || []).map((row) => ({
+      value: row.name,
+      label: row.name,
+      description: row.kind === "history" ? t("supplierFromHistory") : t("supplierSaved"),
+    }));
+  } catch {
+    supplierItems.value = [];
+  } finally {
+    suppliersLoading.value = false;
+  }
+}
+
+function namesOnForm() {
+  return form.value.items
+    .map((item) => String(item.supplier || "").trim())
+    .filter(Boolean);
+}
+
+function setSupplierMode(mode) {
+  supplierMode.value = mode === "item" ? "item" : "all";
+  if (supplierMode.value !== "all") return;
+  const unique = [...new Set(namesOnForm())];
+  sharedSupplier.value = unique.length === 1 ? unique[0] : "";
+}
+
+function applySharedSupplier(name) {
+  sharedSupplier.value = name || "";
+  for (const item of form.value.items) item.supplier = sharedSupplier.value;
+}
 
 const activeFilterCount = computed(() => {
   let n = 0;
@@ -226,6 +275,11 @@ const urgencyItems = computed(() => [
   { value: "low", label: t("urgencyLow") },
   { value: "medium", label: t("urgencyMedium") },
   { value: "high", label: t("urgencyHigh") },
+]);
+
+const supplierModeItems = computed(() => [
+  { value: "all", label: t("supplierScopeAll") },
+  { value: "item", label: t("supplierScopeItem") },
 ]);
 
 const statusItems = computed(() => [
@@ -880,7 +934,9 @@ const applyFiltersFromModal = async () => {
 };
 
 const addItemRow = () => {
-  form.value.items.push(emptyItem());
+  const row = emptyItem();
+  if (supplierMode.value === "all") row.supplier = sharedSupplier.value;
+  form.value.items.push(row);
 };
 
 const removeItemRow = (index) => {
@@ -894,7 +950,10 @@ const openCreate = async () => {
   editingCategory.value = "";
   form.value = emptyForm();
   existingReceivedProof.value = [];
+  supplierMode.value = "all";
+  sharedSupplier.value = "";
   await loadColleagues();
+  void loadSupplierSuggestions();
   showFormModal.value = true;
   void loadStockItems();
 };
@@ -958,10 +1017,14 @@ const openEdit = async (row) => {
     receivedProofFile: null,
   };
   if (!form.value.items.length) form.value.items = [emptyItem()];
+  setSupplierMode(
+    new Set(namesOnForm()).size > 1 ? "item" : "all",
+  );
   existingReceivedProof.value = row.received_proof_image
     ? [{ url: getImageUrl(row.received_proof_image) }]
     : [];
   showFormModal.value = true;
+  void loadSupplierSuggestions();
   void loadStockItems().then(hydrateStockInfo);
 };
 
@@ -2198,6 +2261,50 @@ watch(
         </div>
 
         <div class="space-y-3">
+          <div class="grid gap-4 sm:grid-cols-2">
+            <div class="space-y-2">
+              <Label>{{ t("supplierScope") }}</Label>
+              <Select
+                :model-value="supplierMode"
+                :items="supplierModeItems"
+                @update:model-value="setSupplierMode"
+              >
+                <SelectTrigger class="h-11">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem
+                      v-for="item in supplierModeItems"
+                      :key="item.value"
+                      :value="item.value"
+                    >
+                      {{ item.label }}
+                    </SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <p class="text-xs text-neutral-500">{{ t("supplierScopeHint") }}</p>
+            </div>
+            <div v-if="supplierMode === 'all'" class="space-y-2">
+              <Label>{{ t("supplier") }}</Label>
+              <Combobox
+                :model-value="sharedSupplier || null"
+                :items="supplierItems"
+                :placeholder="t('supplierPlaceholder')"
+                :search-placeholder="t('supplierSearch')"
+                :empty-text="t('supplierEmpty')"
+                :loading="suppliersLoading"
+                show-clear
+                remote
+                creatable
+                @update:model-value="(v) => applySharedSupplier(v || '')"
+                @search="(q) => loadSupplierSuggestions(q)"
+              />
+              <p class="text-xs text-neutral-500">{{ t("supplierAllHint") }}</p>
+            </div>
+          </div>
+
           <div class="flex items-center justify-between gap-2">
             <Label class="mb-0">{{ t("items") }}</Label>
             <Button
@@ -2316,12 +2423,20 @@ watch(
               </div>
             </div>
 
-            <div class="space-y-2">
+            <div v-if="supplierMode === 'item'" class="space-y-2">
               <Label>{{ t("supplier") }}</Label>
-              <Input
-                v-model="item.supplier"
-                class="h-11"
+              <Combobox
+                :model-value="item.supplier || null"
+                :items="supplierItems"
                 :placeholder="t('supplierPlaceholder')"
+                :search-placeholder="t('supplierSearch')"
+                :empty-text="t('supplierEmpty')"
+                :loading="suppliersLoading"
+                show-clear
+                remote
+                creatable
+                @update:model-value="(v) => (item.supplier = v || '')"
+                @search="(q) => loadSupplierSuggestions(q)"
               />
               <p class="text-xs text-neutral-500">{{ t("supplierHint") }}</p>
             </div>

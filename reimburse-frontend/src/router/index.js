@@ -7,6 +7,7 @@ import Categories from "../views/Categories.vue";
 import Analytics from "../views/Analytics.vue";
 import Companies from "../views/Companies.vue";
 import Purchasing from "../views/Purchasing.vue";
+import Suppliers from "../views/Suppliers.vue";
 import Login from "../views/Login.vue";
 import Sso from "../views/Sso.vue";
 
@@ -22,6 +23,30 @@ const routes = [
     name: "ListDetail",
     component: ListDetail,
     meta: { requiresAuth: true },
+  },
+  {
+    path: "/suppliers",
+    name: "Suppliers",
+    component: Suppliers,
+    meta: { requiresAuth: true, requiresPurchasing: true },
+  },
+  {
+    path: "/suppliers/new",
+    name: "SupplierNew",
+    component: Suppliers,
+    meta: { requiresAuth: true, requiresPurchasing: true },
+  },
+  {
+    path: "/suppliers/:id/edit",
+    name: "SupplierEdit",
+    component: Suppliers,
+    meta: { requiresAuth: true, requiresPurchasing: true },
+  },
+  {
+    path: "/suppliers/:id",
+    name: "SupplierDetail",
+    component: Suppliers,
+    meta: { requiresAuth: true, requiresPurchasing: true },
   },
   {
     path: "/purchasing",

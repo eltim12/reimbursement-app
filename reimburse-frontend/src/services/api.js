@@ -314,6 +314,36 @@ export default {
     return response.data;
   },
 
+  async getSuppliers(params = {}) {
+    const response = await api.get("/suppliers", { params });
+    return response.data;
+  },
+
+  async getSupplierSuggestions(params = {}) {
+    const response = await api.get("/suppliers/suggestions", { params });
+    return response.data;
+  },
+
+  async getSupplier(id) {
+    const response = await api.get(`/suppliers/${id}`);
+    return response.data;
+  },
+
+  async createSupplier(data) {
+    const response = await api.post("/suppliers", data);
+    return response.data;
+  },
+
+  async updateSupplier(id, data) {
+    const response = await api.put(`/suppliers/${id}`, data);
+    return response.data;
+  },
+
+  async deleteSupplier(id) {
+    const response = await api.delete(`/suppliers/${id}`);
+    return response.data;
+  },
+
   async getPurchasingColleagues(params = {}) {
     const response = await api.get("/purchasing/colleagues", { params });
     return response.data;

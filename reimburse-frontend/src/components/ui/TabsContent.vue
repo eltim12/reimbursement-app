@@ -22,7 +22,7 @@ const active = computed(() => tabs.selected.value === props.value);
     v-show="active"
     role="tabpanel"
     data-slot="tabs-content"
-    :class="cn('text-sm outline-none', $props.class)"
+    :class="cn('flex-1 text-sm outline-none', $props.class)"
   >
     <slot />
   </div>

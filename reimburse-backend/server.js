@@ -444,6 +444,18 @@ require("./routes/purchasing")({
   isStakeholder,
 });
 
+require("./routes/suppliers")({
+  app,
+  db,
+  authenticateToken,
+  requireCompanyUser,
+  resolveCompanyFilter,
+  isSuperadmin,
+  isManagement,
+  isFinance,
+  isStakeholder,
+});
+
 // Routes
 
 // Health check

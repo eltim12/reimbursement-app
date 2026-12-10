@@ -331,4 +331,5 @@ module.exports = {
   receiptKey,
   receivedNoteFromLogistics,
   deriveStoredOrderStatus,
+  supplierKey,
 };

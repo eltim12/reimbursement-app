@@ -722,6 +722,26 @@ async function migrate(existingDb = null) {
     `);
     console.log("✓ purchasing workflow tables");
 
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS suppliers (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        company_id INT NOT NULL,
+        name VARCHAR(160) NOT NULL,
+        description TEXT NULL,
+        sales_name VARCHAR(120) NULL,
+        sales_phone VARCHAR(40) NULL,
+        sales_email VARCHAR(160) NULL,
+        finance_name VARCHAR(120) NULL,
+        finance_phone VARCHAR(40) NULL,
+        finance_email VARCHAR(160) NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        UNIQUE KEY uniq_supplier_company_name (company_id, name),
+        INDEX idx_suppliers_company (company_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+    console.log("✓ suppliers");
+
     const required = [
       "companies",
       "users",
@@ -731,6 +751,7 @@ async function migrate(existingDb = null) {
       "purchasing_requests",
       "purchasing_orders",
       "purchasing_order_items",
+      "suppliers",
     ];
     for (const table of required) {
       if (!(await tableExists(db, table))) {

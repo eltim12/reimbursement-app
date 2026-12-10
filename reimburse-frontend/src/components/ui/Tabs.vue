@@ -11,6 +11,10 @@ const props = defineProps({
     type: String,
     default: "",
   },
+  orientation: {
+    type: String,
+    default: "horizontal",
+  },
   class: {
     type: [String, Object, Array],
     default: "",
@@ -33,11 +37,19 @@ function set(value) {
 }
 
 const selected = computed(() => current.value);
-provide("tabs", { selected, set });
+const orientation = computed(() =>
+  props.orientation === "vertical" ? "vertical" : "horizontal",
+);
+
+provide("tabs", { selected, set, orientation });
 </script>
 
 <template>
-  <div data-slot="tabs" :class="cn('flex flex-col gap-2', $props.class)">
+  <div
+    data-slot="tabs"
+    :data-orientation="orientation"
+    :class="cn('group/tabs flex gap-2 data-horizontal:flex-col', $props.class)"
+  >
     <slot />
   </div>
 </template>
