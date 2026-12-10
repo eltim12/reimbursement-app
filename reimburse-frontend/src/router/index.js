@@ -55,6 +55,12 @@ const routes = [
     meta: { requiresAuth: true, requiresPurchasing: true },
   },
   {
+    path: "/purchasing/new",
+    name: "PurchasingNew",
+    component: Purchasing,
+    meta: { requiresAuth: true, requiresPurchasing: true },
+  },
+  {
     path: "/purchasing/:id",
     name: "PurchasingDetail",
     component: Purchasing,

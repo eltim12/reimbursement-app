@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   ArrowDown,
@@ -17,6 +17,9 @@ import {
   Trash2,
   X,
 } from "@lucide/vue";
+import FormLayout from "@/components/FormLayout.vue";
+import FormSection from "@/components/FormSection.vue";
+import FormSummary from "@/components/FormSummary.vue";
 import AppShell from "@/layouts/AppShell.vue";
 import UploadImage from "@/components/UploadImage.vue";
 import Badge from "@/components/ui/Badge.vue";
@@ -32,7 +35,11 @@ import Combobox from "@/components/ui/Combobox.vue";
 import DataSkeleton from "@/components/ui/DataSkeleton.vue";
 import DatePicker from "@/components/ui/DatePicker.vue";
 import Dialog from "@/components/ui/Dialog.vue";
+import Field from "@/components/ui/Field.vue";
+import FieldError from "@/components/ui/FieldError.vue";
+import FieldLabel from "@/components/ui/FieldLabel.vue";
 import Input from "@/components/ui/Input.vue";
+import Textarea from "@/components/ui/Textarea.vue";
 import Label from "@/components/ui/Label.vue";
 import Select from "@/components/ui/Select.vue";
 import SelectContent from "@/components/ui/SelectContent.vue";
@@ -69,6 +76,7 @@ const { showToast } = useToast();
 const route = useRoute();
 const router = useRouter();
 const isDetailPage = computed(() => route.name === "PurchasingDetail");
+const isNewPage = computed(() => route.name === "PurchasingNew");
 const detailTab = computed(() => {
   const value = String(route.query.tab || "detail");
   return ["detail", "logistics", "gudang"].includes(value) ? value : "detail";
@@ -164,6 +172,7 @@ const detailItem = ref(null);
 const pendingDelete = ref(null);
 const formMode = ref("create");
 const translating = ref(false);
+const fieldErrors = ref({});
 
 function emptyItem() {
   return {
@@ -369,6 +378,87 @@ const labelUnit = (v) => warehouseUnitLabel(v, warehouseUnits.value, locale.valu
 const selectedUnit = (v) => resolveWarehouseUnit(v, warehouseUnits.value)?.id || v || "";
 const labelUrgency = (v) =>
   urgencyItems.value.find((i) => i.value === v)?.label || v;
+
+const categoryReady = computed(() =>
+  ["office", "production"].includes(form.value.category),
+);
+const itemsReady = computed(
+  () =>
+    form.value.items.length > 0 &&
+    form.value.items.every(
+      (item) =>
+        String(item.item_name || "").trim() &&
+        Number(item.quantity) > 0 &&
+        item.unit,
+    ),
+);
+const createChecklist = computed(() => {
+  const rows = [
+    { label: t("purchasingCategoryTop"), done: categoryReady.value },
+  ];
+  if (isSuperadmin.value) {
+    rows.push({
+      label: t("filterCompany"),
+      done: Boolean(companyFilter.value),
+    });
+  }
+  rows.push({
+    label: t("items"),
+    done: itemsReady.value,
+    detail: String(form.value.items.length),
+  });
+  rows.push({
+    label: t("quotationNo"),
+    done: Boolean(String(form.value.quotation_no || "").trim()),
+    optional: true,
+  });
+  rows.push({
+    label: t("poNote"),
+    done: Boolean(String(form.value.note || "").trim()),
+    optional: true,
+  });
+  const supplierDone =
+    supplierMode.value === "all"
+      ? Boolean(String(sharedSupplier.value || "").trim())
+      : form.value.items.some((item) => String(item.supplier || "").trim());
+  rows.push({ label: t("supplier"), done: supplierDone, optional: true });
+  const photoDone = form.value.items.some(
+    (item) => item.pictureFile || item.picture || item.existingPicture?.length,
+  );
+  rows.push({
+    label: t("purchasingPicture"),
+    done: photoDone,
+    optional: true,
+  });
+  return rows;
+});
+const summaryRows = computed(() => [
+  {
+    label: t("purchasingCategory"),
+    value: categoryReady.value ? labelCategory(form.value.category) : "",
+    empty: !categoryReady.value,
+  },
+  {
+    label: t("urgency"),
+    value: labelUrgency(form.value.urgency),
+    empty: !form.value.urgency,
+  },
+  {
+    label: t("items"),
+    value: String(form.value.items.length),
+    empty: false,
+  },
+  {
+    label: t("supplier"),
+    value:
+      supplierMode.value === "item"
+        ? t("supplierScopeItem")
+        : String(sharedSupplier.value || "").trim(),
+    empty:
+      supplierMode.value !== "item" &&
+      !String(sharedSupplier.value || "").trim(),
+  },
+]);
 const labelStatus = (v) =>
   statusItems.value.find((i) => i.value === v)?.label || v;
 
@@ -944,19 +1034,24 @@ const removeItemRow = (index) => {
   form.value.items.splice(index, 1);
 };
 
-const openCreate = async () => {
+const openCreate = () => {
+  router.push({ name: "PurchasingNew" });
+};
+
+async function prepareCreate() {
   formMode.value = "create";
   editingId.value = null;
   editingCategory.value = "";
   form.value = emptyForm();
+  fieldErrors.value = {};
   existingReceivedProof.value = [];
   supplierMode.value = "all";
   sharedSupplier.value = "";
+  showFormModal.value = false;
   await loadColleagues();
   void loadSupplierSuggestions();
-  showFormModal.value = true;
   void loadStockItems();
-};
+}
 
 const openEdit = async (row) => {
   if (row.status === "received") {
@@ -1384,34 +1479,37 @@ const askDelete = (row) => {
 
 const save = async () => {
   const items = form.value.items || [];
+  fieldErrors.value = {};
+  const mark = (key, message) => {
+    if (!fieldErrors.value[key]) fieldErrors.value[key] = message;
+  };
   if (!["office", "production"].includes(form.value.category)) {
-    showToast(t("purchasingCategoryRequired"), "error");
-    return;
-  }
-  if (!items.length) {
-    showToast(t("atLeastOneItem"), "error");
-    return;
-  }
-  for (let i = 0; i < items.length; i += 1) {
-    if (!String(items[i].item_name || "").trim()) {
-      showToast(t("itemNameRequired"), "error");
-      return;
-    }
-    if (!Number(items[i].quantity) || Number(items[i].quantity) <= 0) {
-      showToast(t("quantityRequired"), "error");
-      return;
-    }
-    if (!items[i].unit) {
-      showToast(t("unitRequired"), "error");
-      return;
-    }
+    mark("category", t("purchasingCategoryRequired"));
   }
   if (
     isSuperadmin.value &&
     formMode.value === "create" &&
     !companyFilter.value
   ) {
-    showToast(t("selectCompanyFirst"), "error");
+    mark("company", t("selectCompanyFirst"));
+  }
+  if (!items.length) mark("items", t("atLeastOneItem"));
+  for (let i = 0; i < items.length; i += 1) {
+    if (!String(items[i].item_name || "").trim()) {
+      mark(`item-${i}-name`, t("itemNameRequired"));
+    }
+    if (!Number(items[i].quantity) || Number(items[i].quantity) <= 0) {
+      mark(`item-${i}-qty`, t("quantityRequired"));
+    }
+    if (!items[i].unit) mark(`item-${i}-unit`, t("unitRequired"));
+  }
+  const firstKey = Object.keys(fieldErrors.value)[0];
+  if (firstKey) {
+    if (!isNewPage.value) showToast(fieldErrors.value[firstKey], "error");
+    await nextTick();
+    const root = document.querySelector(`[data-field="${firstKey}"]`);
+    const focusable = root?.querySelector("input, textarea, button, [tabindex]");
+    (focusable || root)?.focus?.();
     return;
   }
 
@@ -1506,9 +1604,19 @@ const save = async () => {
           : t("purchasingCreated"),
         "success",
       );
+      if (isNewPage.value) {
+        const createdId = response.order?.id || response.request?.id;
+        if (createdId) {
+          await router.push({
+            name: "PurchasingDetail",
+            params: { id: String(createdId) },
+          });
+          return;
+        }
+      }
       closeForm();
       if (isDetailPage.value) await loadDetailPage(route.params.id);
-      else await load();
+      else if (!isNewPage.value) await load();
     }
   } catch (error) {
     showToast(
@@ -1575,6 +1683,10 @@ onMounted(async () => {
   await syncUserFlags();
   if (isSuperadmin.value) await loadCompanies();
   await loadWarehouseUnits();
+  if (isNewPage.value) {
+    await prepareCreate();
+    return;
+  }
   if (isDetailPage.value) {
     await loadDetailPage(route.params.id);
     return;
@@ -1588,11 +1700,404 @@ watch(
     if (isDetailPage.value && id) void loadDetailPage(id);
   },
 );
+
+watch(
+  () => route.name,
+  (name, previous) => {
+    if (!previous || name === previous) return;
+    if (name === "PurchasingNew") void prepareCreate();
+    if (name === "Purchasing") void load();
+  },
+);
 </script>
 
 <template>
   <AppShell>
-    <div v-if="!isDetailPage" class="space-y-6">
+    <div v-if="isNewPage" class="mx-auto flex w-full max-w-6xl flex-col gap-5">
+      <header class="space-y-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          class="-ml-2 h-8 px-2.5 text-neutral-600"
+          @click="router.push({ name: 'Purchasing' })"
+        >
+          <ArrowLeft class="h-4 w-4" />
+          {{ t("navPurchasing") }}
+        </Button>
+        <div class="min-w-0">
+          <h1 class="text-2xl font-semibold tracking-tight text-balance text-neutral-900">
+            {{ t("requestPurchasing") }}
+          </h1>
+          <p class="mt-1 text-sm text-pretty text-neutral-500">
+            {{ t("purchasingNewHint") }}
+          </p>
+        </div>
+      </header>
+
+      <p v-if="!canCreatePurchasing" class="text-sm text-neutral-600">
+        {{ t("purchasingCreateDenied") }}
+      </p>
+
+      <form v-else novalidate @submit.prevent="save">
+        <FormLayout>
+          <FormSection
+            :step="1"
+            :title="t('purchasingStepRequest')"
+            :description="t('purchasingStepRequestHint')"
+            :done="categoryReady && (!isSuperadmin || Boolean(companyFilter))"
+          >
+            <div class="grid gap-4 sm:grid-cols-2">
+              <Field v-if="isSuperadmin" data-field="company" :invalid="Boolean(fieldErrors.company)">
+                <FieldLabel>{{ t("filterCompany") }}</FieldLabel>
+                <Combobox
+                  :model-value="companyFilter"
+                  :items="companyFilterItems"
+                  :placeholder="t('filterAllCompanies')"
+                  @update:model-value="
+                    async (v) => {
+                      companyFilter = v || '';
+                      await loadColleagues();
+                      void loadSupplierSuggestions();
+                    }
+                  "
+                />
+                <FieldError v-if="fieldErrors.company">{{ fieldErrors.company }}</FieldError>
+              </Field>
+              <Field data-field="category" :invalid="Boolean(fieldErrors.category)">
+                <FieldLabel>
+                  {{ t("purchasingCategoryTop") }}
+                  <span class="text-red-600">*</span>
+                </FieldLabel>
+                <Select
+                  :model-value="form.category"
+                  :items="categoryItems"
+                  @update:model-value="(v) => (form.category = v)"
+                >
+                  <SelectTrigger class="h-11" :aria-invalid="fieldErrors.category ? 'true' : undefined">
+                    <SelectValue :placeholder="t('purchasingCategoryPlaceholder')" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem
+                        v-for="opt in categoryItems"
+                        :key="opt.value"
+                        :value="opt.value"
+                      >
+                        {{ opt.label }}
+                      </SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <p class="text-xs text-neutral-500">{{ t("purchasingCategoryHint") }}</p>
+                <FieldError v-if="fieldErrors.category">{{ fieldErrors.category }}</FieldError>
+              </Field>
+              <Field>
+                <FieldLabel>{{ t("urgency") }}</FieldLabel>
+                <Select
+                  :model-value="form.urgency"
+                  :items="urgencyItems"
+                  @update:model-value="(v) => (form.urgency = v)"
+                >
+                  <SelectTrigger class="h-11"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem
+                        v-for="item in urgencyItems"
+                        :key="item.value"
+                        :value="item.value"
+                      >
+                        {{ item.label }}
+                      </SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel>{{ t("requestor") }}</FieldLabel>
+                <Combobox
+                  :model-value="form.requestor_id"
+                  :items="colleagueItems"
+                  :placeholder="t('selectRequestor')"
+                  :search-placeholder="t('searchRequestor')"
+                  :empty-text="t('noRequestorResults')"
+                  remote
+                  :loading="colleaguesLoading"
+                  @update:model-value="(v) => (form.requestor_id = v ?? '')"
+                  @search="(q) => loadColleagues(q)"
+                />
+                <p class="text-xs text-neutral-500">{{ t("requestorHint") }}</p>
+              </Field>
+              <Field>
+                <FieldLabel>
+                  {{ t("quotationNo") }}
+                  <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
+                </FieldLabel>
+                <Input v-model="form.quotation_no" class="font-mono" />
+              </Field>
+              <Field class="sm:col-span-2">
+                <FieldLabel>
+                  {{ t("poNote") }}
+                  <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
+                </FieldLabel>
+                <Input v-model="form.note" :placeholder="t('poNotePlaceholder')" />
+                <p class="text-xs text-neutral-500">{{ t("poNoteHint") }}</p>
+              </Field>
+            </div>
+          </FormSection>
+
+          <FormSection
+            :step="2"
+            :title="t('purchasingStepItems')"
+            :description="t('purchasingStepItemsHint')"
+            :done="itemsReady"
+          >
+            <template #actions>
+              <Button type="button" variant="outline" size="sm" class="h-8" @click="addItemRow">
+                <Plus class="h-3.5 w-3.5" />
+                {{ t("addItem") }}
+              </Button>
+            </template>
+            <div class="mb-4 grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel>{{ t("supplierScope") }}</FieldLabel>
+                <Select
+                  :model-value="supplierMode"
+                  :items="supplierModeItems"
+                  @update:model-value="setSupplierMode"
+                >
+                  <SelectTrigger class="h-11"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem
+                        v-for="item in supplierModeItems"
+                        :key="item.value"
+                        :value="item.value"
+                      >
+                        {{ item.label }}
+                      </SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <p class="text-xs text-neutral-500">{{ t("supplierScopeHint") }}</p>
+              </Field>
+              <Field v-if="supplierMode === 'all'">
+                <FieldLabel>{{ t("supplier") }}</FieldLabel>
+                <Combobox
+                  :model-value="sharedSupplier || null"
+                  :items="supplierItems"
+                  :placeholder="t('supplierPlaceholder')"
+                  :search-placeholder="t('supplierSearch')"
+                  :empty-text="t('supplierEmpty')"
+                  :loading="suppliersLoading"
+                  show-clear
+                  remote
+                  creatable
+                  @update:model-value="(v) => applySharedSupplier(v || '')"
+                  @search="(q) => loadSupplierSuggestions(q)"
+                />
+                <p class="text-xs text-neutral-500">{{ t("supplierAllHint") }}</p>
+              </Field>
+            </div>
+            <FieldError v-if="fieldErrors.items" class="mb-3">{{ fieldErrors.items }}</FieldError>
+            <div class="divide-y divide-neutral-100">
+              <div
+                v-for="(item, index) in form.items"
+                :key="index"
+                class="grid gap-4 py-4 first:pt-0 last:pb-0"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-medium text-neutral-500 tabular-nums">#{{ index + 1 }}</span>
+                  <Button
+                    v-if="form.items.length > 1"
+                    type="button"
+                    variant="ghost"
+                    class="h-8 gap-1 px-2 text-red-600"
+                    @click="removeItemRow(index)"
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                    {{ t("removeItem") }}
+                  </Button>
+                </div>
+                <Field>
+                  <FieldLabel>
+                    {{ t("stockItemLabel") }}
+                    <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
+                  </FieldLabel>
+                  <Combobox
+                    :model-value="item.stock_sku || null"
+                    :items="stockComboItems"
+                    :placeholder="t('stockItemPlaceholder')"
+                    :search-placeholder="t('stockItemSearch')"
+                    :empty-text="t('stockItemEmpty')"
+                    :loading="stockLoading"
+                    :disabled="stockPhotoBusy"
+                    show-clear
+                    remote
+                    @update:model-value="(v) => pickStockItem(item, v)"
+                    @search="(q) => loadStockItems(q)"
+                  />
+                  <div
+                    v-if="stockFor(item)"
+                    :class="cn('rounded-lg border px-3 py-2 text-xs leading-relaxed', stockLevelClass(stockFor(item)))"
+                    role="status"
+                  >
+                    <div class="font-medium">
+                      {{ t("stockOnHand") }}:
+                      <span class="font-mono tabular-nums">{{ stockFor(item).stock }}</span>
+                      · {{ t("stockMinimum") }}:
+                      <span class="font-mono tabular-nums">{{ stockFor(item).min_stock }}</span>
+                    </div>
+                    <div>{{ stockLevelText(stockFor(item)) }}</div>
+                  </div>
+                  <p v-else-if="!stockAvailable" class="text-xs text-amber-700">
+                    {{ t("stockItemUnavailable") }}
+                  </p>
+                  <p v-else class="text-xs text-neutral-500">{{ t("stockItemHint") }}</p>
+                </Field>
+                <Field :data-field="`item-${index}-name`" :invalid="Boolean(fieldErrors[`item-${index}-name`])">
+                  <FieldLabel>
+                    {{ t("itemName") }}
+                    <span class="text-red-600">*</span>
+                  </FieldLabel>
+                  <Textarea
+                    v-model="item.item_name"
+                    :rows="2"
+                    :invalid="Boolean(fieldErrors[`item-${index}-name`])"
+                  />
+                  <FieldError v-if="fieldErrors[`item-${index}-name`]">
+                    {{ fieldErrors[`item-${index}-name`] }}
+                  </FieldError>
+                </Field>
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <Field :data-field="`item-${index}-qty`" :invalid="Boolean(fieldErrors[`item-${index}-qty`])">
+                    <FieldLabel>
+                      {{ t("quantity") }}
+                      <span class="text-red-600">*</span>
+                    </FieldLabel>
+                    <Input
+                      v-model="item.quantity"
+                      type="number"
+                      min="0.01"
+                      step="any"
+                      class="font-mono tabular-nums"
+                      :invalid="Boolean(fieldErrors[`item-${index}-qty`])"
+                    />
+                    <FieldError v-if="fieldErrors[`item-${index}-qty`]">
+                      {{ fieldErrors[`item-${index}-qty`] }}
+                    </FieldError>
+                  </Field>
+                  <Field :data-field="`item-${index}-unit`" :invalid="Boolean(fieldErrors[`item-${index}-unit`])">
+                    <FieldLabel>
+                      {{ t("unit") }}
+                      <span class="text-red-600">*</span>
+                    </FieldLabel>
+                    <Combobox
+                      :model-value="selectedUnit(item.unit)"
+                      :items="unitItems"
+                      :placeholder="t('selectUnit')"
+                      :search-placeholder="t('searchUnit')"
+                      :empty-text="t('noUnitResults')"
+                      @update:model-value="(v) => (item.unit = v)"
+                    />
+                    <p v-if="unitLoadFailed" class="text-xs text-red-600">{{ t("unitLoadFailed") }}</p>
+                    <FieldError v-if="fieldErrors[`item-${index}-unit`]">
+                      {{ fieldErrors[`item-${index}-unit`] }}
+                    </FieldError>
+                  </Field>
+                </div>
+                <Field v-if="supplierMode === 'item'">
+                  <FieldLabel>{{ t("supplier") }}</FieldLabel>
+                  <Combobox
+                    :model-value="item.supplier || null"
+                    :items="supplierItems"
+                    :placeholder="t('supplierPlaceholder')"
+                    :search-placeholder="t('supplierSearch')"
+                    :empty-text="t('supplierEmpty')"
+                    :loading="suppliersLoading"
+                    show-clear
+                    remote
+                    creatable
+                    @update:model-value="(v) => (item.supplier = v || '')"
+                    @search="(q) => loadSupplierSuggestions(q)"
+                  />
+                  <p class="text-xs text-neutral-500">{{ t("supplierHint") }}</p>
+                </Field>
+                <Field>
+                  <FieldLabel>
+                    {{ t("specsNote") }}
+                    <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
+                  </FieldLabel>
+                  <Textarea v-model="item.note" :rows="2" />
+                </Field>
+                <Field>
+                  <FieldLabel>
+                    {{ t("purchasingPicture") }}
+                    <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
+                  </FieldLabel>
+                  <UploadImage
+                    v-model="item.pictureFile"
+                    :existing-images="item.existingPicture"
+                    @existing-removed="
+                      () => {
+                        item.existingPicture = [];
+                        item.picture = null;
+                      }
+                    "
+                  />
+                </Field>
+              </div>
+            </div>
+            <p class="mt-3 text-xs text-neutral-500">{{ t("bilingualAutoHint") }}</p>
+          </FormSection>
+
+          <template #aside>
+            <FormSummary
+              :eyebrow="t('requestPurchasing')"
+              :title="t('poCodeAuto')"
+              :rows="summaryRows"
+              :checklist="createChecklist"
+            >
+              <template #footer>
+                <Button
+                  type="submit"
+                  class="w-full"
+                  :loading="saving || translating"
+                  :disabled="stockPhotoBusy"
+                >
+                  {{ t("requestPurchasing") }}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  class="w-full"
+                  @click="router.push({ name: 'Purchasing' })"
+                >
+                  {{ t("cancel") }}
+                </Button>
+              </template>
+            </FormSummary>
+          </template>
+          <template #mobileBar>
+            <div class="flex items-center justify-between gap-3">
+              <p class="min-w-0 truncate font-mono text-sm font-semibold">
+                {{ t("poCodeAuto") }}
+              </p>
+              <Button
+                type="submit"
+                size="sm"
+                class="h-11 shrink-0"
+                :loading="saving || translating"
+                :disabled="stockPhotoBusy"
+              >
+                {{ t("requestPurchasing") }}
+              </Button>
+            </div>
+          </template>
+        </FormLayout>
+      </form>
+    </div>
+
+    <div v-if="!isDetailPage && !isNewPage" class="space-y-6">
       <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 class="text-2xl font-semibold tracking-tight text-neutral-900">
@@ -2155,8 +2660,8 @@ watch(
 
     <!-- Create / Edit PO -->
     <Dialog
-      :open="showFormModal"
-      :title="formMode === 'edit' ? t('editPurchasing') : t('requestPurchasing')"
+      :open="showFormModal && formMode === 'edit'"
+      :title="t('editPurchasing')"
       class="max-w-3xl"
       actions-class="grid w-full grid-cols-2 gap-2"
       @update:open="(v) => (v ? null : closeForm())"
