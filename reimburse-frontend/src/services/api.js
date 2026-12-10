@@ -319,6 +319,11 @@ export default {
     return response.data;
   },
 
+  async getPurchasingUnits() {
+    const response = await api.get("/purchasing/units");
+    return response.data;
+  },
+
   async getPurchasingStockItems(params = {}) {
     const response = await api.get("/purchasing/stock-items", { params });
     return response.data;

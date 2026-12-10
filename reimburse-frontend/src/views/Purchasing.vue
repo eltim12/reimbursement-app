@@ -46,9 +46,9 @@ import {
 } from "@/utils/translator";
 import { exportPurchaseOrderPdf } from "@/utils/purchaseOrderPdf";
 import {
-  getUnitLabel,
-  matchPurchasingUnit,
-  purchasingUnitItems,
+  resolveWarehouseUnit,
+  warehouseUnitItems,
+  warehouseUnitLabel,
 } from "@/utils/units";
 import { cn } from "@/lib/utils";
 import { formatLocaleDate } from "@/utils/formatters";
@@ -190,7 +190,9 @@ const categoryItems = computed(() => [
   { value: "production", label: t("purchasingCatProduction") },
 ]);
 
-const unitItems = computed(() => purchasingUnitItems(locale.value));
+const warehouseUnits = ref([]);
+const unitLoadFailed = ref(false);
+const unitItems = computed(() => warehouseUnitItems(warehouseUnits.value, locale.value));
 
 const urgencyItems = computed(() => [
   { value: "low", label: t("urgencyLow") },
@@ -281,7 +283,8 @@ const openImagePreview = (path) => {
 
 const labelCategory = (v) =>
   categoryItems.value.find((i) => i.value === v)?.label || v;
-const labelUnit = (v) => getUnitLabel(v, locale.value) || v || "pcs";
+const labelUnit = (v) => warehouseUnitLabel(v, warehouseUnits.value, locale.value) || v || "";
+const selectedUnit = (v) => resolveWarehouseUnit(v, warehouseUnits.value)?.id || v || "";
 const labelUrgency = (v) =>
   urgencyItems.value.find((i) => i.value === v)?.label || v;
 const labelStatus = (v) =>
@@ -738,7 +741,9 @@ const pickStockItem = async (item, sku) => {
   if (!found) return;
   item.stock_sku = sku;
   item.item_name = bilingualPair(found.name_id, found.name_zh);
-  item.unit = matchPurchasingUnit(found.unit, found.unit_zh);
+  item.unit = resolveWarehouseUnit(found.unit, warehouseUnits.value)?.id
+    || resolveWarehouseUnit(found.unit_zh, warehouseUnits.value)?.id
+    || item.unit;
   const spec = bilingualPair(found.description, found.description_zh);
   if (spec) item.note = spec;
   if (found.last_supplier) item.supplier = found.last_supplier;
@@ -935,7 +940,7 @@ const exportPo = async (row) => {
   if (!row || exportingPoId.value) return;
   exportingPoId.value = row.id;
   try {
-    await exportPurchaseOrderPdf(row);
+    await exportPurchaseOrderPdf(row, warehouseUnits.value);
     showToast(t("pdfExported"));
   } catch {
     showToast(t("pdfExportFailed"), "error");
@@ -1300,7 +1305,7 @@ const save = async () => {
         id: item.id || undefined,
         item_name,
         quantity: Number(item.quantity),
-        unit: item.unit || "pcs",
+        unit: resolveWarehouseUnit(item.unit, warehouseUnits.value)?.id || item.unit || "pcs",
         note,
         picture,
         stock_sku: item.stock_sku || "",
@@ -1410,11 +1415,21 @@ watch(companyFilter, async () => {
   }
 });
 
+async function loadWarehouseUnits() {
+  try {
+    const response = await api.getPurchasingUnits();
+    warehouseUnits.value = response.success && Array.isArray(response.units) ? response.units : [];
+    unitLoadFailed.value = !response.success || response.available === false || !warehouseUnits.value.length;
+  } catch {
+    warehouseUnits.value = [];
+    unitLoadFailed.value = true;
+  }
+}
+
 onMounted(async () => {
   await syncUserFlags();
   if (isSuperadmin.value) await loadCompanies();
-  await load();
-  await loadColleagues();
+  await Promise.all([load(), loadColleagues(), loadWarehouseUnits()]);
 });
 </script>
 
@@ -2191,13 +2206,14 @@ onMounted(async () => {
               <div class="space-y-2">
                 <Label>{{ t("unit") }}</Label>
                 <Combobox
-                  :model-value="item.unit"
+                  :model-value="selectedUnit(item.unit)"
                   :items="unitItems"
                   :placeholder="t('selectUnit')"
                   :search-placeholder="t('searchUnit')"
                   :empty-text="t('noUnitResults')"
                   @update:model-value="(v) => (item.unit = v)"
                 />
+                <p v-if="unitLoadFailed" class="text-xs text-red-600">{{ t("unitLoadFailed") }}</p>
               </div>
             </div>
 

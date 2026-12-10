@@ -30,6 +30,53 @@ export const PURCHASING_UNITS = [
   { value: "m3", id: "m³", zh: "立方米" },
 ];
 
+/** Old PO values stored a purchasing code. Warehouse units use the Indonesian name. */
+export const LEGACY_UNIT_NAMES = {
+  pair: "pasang",
+  dozen: "lusin",
+  pack: "pak",
+  box: "kotak",
+  carton: "karton",
+  bag: "kantong",
+  bottle: "botol",
+  can: "kaleng",
+  roll: "gulungan",
+  sheet: "lembar",
+  ream: "rim",
+  g: "gram",
+  m: "meter",
+};
+
+export function resolveWarehouseUnit(value, units = []) {
+  const raw = String(value || "").trim();
+  if (!raw || !units.length) return null;
+  const lower = raw.toLowerCase();
+  const aliased = LEGACY_UNIT_NAMES[lower] || lower;
+  return (
+    units.find((unit) => unit.id === raw) ||
+    units.find(
+      (unit) =>
+        String(unit.name || "").toLowerCase() === lower ||
+        (unit.nameZh && unit.nameZh === raw),
+    ) ||
+    units.find((unit) => String(unit.name || "").toLowerCase() === aliased) ||
+    null
+  );
+}
+
+export function warehouseUnitItems(units, locale = "en") {
+  return units.map((unit) => ({
+    value: unit.id,
+    label: locale === "zh" ? unit.nameZh || unit.name : unit.name,
+  }));
+}
+
+export function warehouseUnitLabel(value, units, locale = "en") {
+  const row = resolveWarehouseUnit(value, units);
+  if (!row) return getUnitLabel(value, locale);
+  return locale === "zh" ? row.nameZh || row.name : row.name;
+}
+
 export function getUnitLabel(unit, locale = "en") {
   if (!unit) return "";
   const match = PURCHASING_UNITS.find((u) => u.value === unit);

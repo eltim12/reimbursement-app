@@ -9,6 +9,7 @@ const { registerPurchaseWorkflow } = require("./purchaseWorkflow");
 const flow = require("../services/purchaseFlow");
 const {
   searchWarehouseCatalog,
+  listWarehouseUnits,
   isWarehouseUploadPath,
   fetchWarehousePhoto,
 } = require("../utils/warehouseItems");
@@ -559,6 +560,22 @@ module.exports = function registerPurchasingRoutes({
       } catch (error) {
         console.error("Error listing purchasing colleagues:", error);
         res.status(500).json({ success: false, error: error.message });
+      }
+    },
+  );
+
+  // Same unit catalog as Gudang and Logistics, so a PO satuan matches a warehouse unit id.
+  app.get(
+    "/api/purchasing/units",
+    authenticateToken,
+    requireCompanyUser,
+    async (_req, res) => {
+      try {
+        const catalog = await listWarehouseUnits();
+        res.json({ success: true, available: catalog.ok, units: catalog.units });
+      } catch (error) {
+        console.error("Error listing warehouse units:", error);
+        res.status(500).json({ success: false, error: "Could not load units" });
       }
     },
   );

@@ -1,6 +1,6 @@
 import { deliverPdf, getPdfMake } from "./pdfExport";
 import { splitBilingualSlash } from "./translator";
-import { PURCHASING_UNITS } from "./units";
+import { PURCHASING_UNITS, resolveWarehouseUnit } from "./units";
 
 const NAVY = "#1B2A4A";
 const TEXT = "#1a1a1a";
@@ -104,8 +104,15 @@ function formatWhen(value) {
   };
 }
 
-function qtyPair(item) {
+function qtyPair(item, units = []) {
   const qty = item?.quantity ?? "";
+  const warehouse = resolveWarehouseUnit(item?.unit, units);
+  if (warehouse) {
+    return {
+      id: `${qty} ${warehouse.name}`.trim(),
+      zh: warehouse.nameZh ? `${qty} ${warehouse.nameZh}` : "",
+    };
+  }
   const unit = PURCHASING_UNITS.find((row) => row.value === item?.unit);
   if (!unit) {
     const suffix = item?.unit ? ` ${item.unit}` : "";
@@ -136,7 +143,7 @@ function itemNameCell(item) {
 }
 
 /** A4 purchase-order document. Labels are Bahasa Indonesia with Chinese underneath. */
-export function purchaseOrderDocument(order) {
+export function purchaseOrderDocument(order, units = []) {
   const code = order?.po_code || "PO";
   const when = formatWhen(order?.request_date);
   const urgency = knownPair(URGENCY, order?.urgency);
@@ -152,7 +159,7 @@ export function purchaseOrderDocument(order) {
         const category = knownPair(CATEGORY, item.category);
         const itemStatus = knownPair(STATUS, item.status);
         const supplier = linesOf(item.supplier);
-        const qty = qtyPair(item);
+        const qty = qtyPair(item, units);
         return [
           { text: String(index + 1), fontSize: 10, color: MUTED, margin: [0, 2, 0, 0] },
           itemNameCell(item),
@@ -327,8 +334,8 @@ export function purchaseOrderDocument(order) {
 }
 
 /** Download one purchase order as an A4 PDF. */
-export async function exportPurchaseOrderPdf(order) {
+export async function exportPurchaseOrderPdf(order, units = []) {
   const pdfMake = getPdfMake();
-  const { fileName, definition } = purchaseOrderDocument(order);
+  const { fileName, definition } = purchaseOrderDocument(order, units);
   await deliverPdf(pdfMake, definition, fileName);
 }

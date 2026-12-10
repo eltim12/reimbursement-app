@@ -20,6 +20,30 @@ function stockLevel(stock, minStock) {
   return "ok";
 }
 
+async function listWarehouseUnits() {
+  const secret = warehouseSecret();
+  if (!secret) return { ok: false, units: [] };
+  try {
+    const response = await fetch(`${warehouseBase()}/api/internal/units`, {
+      headers: { "x-platform-internal-secret": secret },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!response.ok) return { ok: false, units: [] };
+    const rows = await response.json();
+    if (!Array.isArray(rows)) return { ok: false, units: [] };
+    return {
+      ok: true,
+      units: rows.map((row) => ({
+        id: String(row.id || ""),
+        name: String(row.name || ""),
+        nameZh: String(row.nameZh || ""),
+      })).filter((row) => row.id && row.name),
+    };
+  } catch {
+    return { ok: false, units: [] };
+  }
+}
+
 async function searchWarehouseCatalog(search = "") {
   const secret = warehouseSecret();
   if (!secret) return { ok: false, items: [] };
@@ -79,6 +103,7 @@ async function fetchWarehousePhoto(photoPath) {
 module.exports = {
   stockLevel,
   searchWarehouseCatalog,
+  listWarehouseUnits,
   isWarehouseUploadPath,
   fetchWarehousePhoto,
 };
