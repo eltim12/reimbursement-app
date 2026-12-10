@@ -10,6 +10,7 @@ import {
   Eye,
   FileDown,
   ListFilter,
+  Package,
   Pencil,
   Plus,
   Search,
@@ -39,6 +40,13 @@ import Field from "@/components/ui/Field.vue";
 import FieldError from "@/components/ui/FieldError.vue";
 import FieldLabel from "@/components/ui/FieldLabel.vue";
 import Input from "@/components/ui/Input.vue";
+import Item from "@/components/ui/Item.vue";
+import ItemActions from "@/components/ui/ItemActions.vue";
+import ItemContent from "@/components/ui/ItemContent.vue";
+import ItemDescription from "@/components/ui/ItemDescription.vue";
+import ItemGroup from "@/components/ui/ItemGroup.vue";
+import ItemMedia from "@/components/ui/ItemMedia.vue";
+import ItemTitle from "@/components/ui/ItemTitle.vue";
 import Textarea from "@/components/ui/Textarea.vue";
 import Label from "@/components/ui/Label.vue";
 import Select from "@/components/ui/Select.vue";
@@ -197,14 +205,27 @@ function emptyForm() {
     status: "pending",
     note: "",
     quotation_no: "",
-    items: [emptyItem()],
+    items: [],
     received_note: "",
     receivedProofFile: null,
   };
 }
 
+function cloneItem(item) {
+  return {
+    ...item,
+    existingPicture: Array.isArray(item.existingPicture)
+      ? [...item.existingPicture]
+      : [],
+  };
+}
+
 const form = ref(emptyForm());
 const existingReceivedProof = ref([]);
+const itemDialogOpen = ref(false);
+const itemDialogIndex = ref(null);
+const itemDraft = ref(emptyItem());
+const itemDialogErrors = ref({});
 const supplierMode = ref("all");
 const sharedSupplier = ref("");
 const supplierItems = ref([]);
@@ -885,6 +906,7 @@ const stockComboItems = computed(() => {
   for (const row of form.value.items) {
     if (row.stock_sku) add(stockCache.value[row.stock_sku]);
   }
+  if (itemDraft.value.stock_sku) add(stockCache.value[itemDraft.value.stock_sku]);
   stockOptions.value.forEach(add);
   return list;
 });
@@ -1030,9 +1052,81 @@ const addItemRow = () => {
 };
 
 const removeItemRow = (index) => {
-  if (form.value.items.length <= 1) return;
+  if (!isNewPage.value && form.value.items.length <= 1) return;
   form.value.items.splice(index, 1);
 };
+
+function itemThumbUrl(item) {
+  if (item?.pictureFile instanceof File) {
+    return URL.createObjectURL(item.pictureFile);
+  }
+  if (item?.existingPicture?.[0]) return getImageUrl(item.existingPicture[0]);
+  if (item?.picture) return getImageUrl(item.picture);
+  return null;
+}
+
+function itemListDescription(item) {
+  const parts = [];
+  const qty = Number(item.quantity);
+  const unit = labelUnit(item.unit);
+  if (qty > 0 && unit) parts.push(`${qty} ${unit}`);
+  else if (qty > 0) parts.push(String(qty));
+  if (String(item.supplier || "").trim()) parts.push(String(item.supplier).trim());
+  if (String(item.stock_sku || "").trim()) parts.push(String(item.stock_sku).trim());
+  const note = String(item.note || "").trim();
+  if (note) {
+    parts.push(pickLocaleFromBilingual(note, locale.value) || note);
+  }
+  return parts.join(" · ");
+}
+
+function openAddItemDialog() {
+  itemDialogIndex.value = null;
+  const row = emptyItem();
+  if (supplierMode.value === "all") row.supplier = sharedSupplier.value;
+  itemDraft.value = row;
+  itemDialogErrors.value = {};
+  itemDialogOpen.value = true;
+  void loadStockItems();
+  void loadSupplierSuggestions();
+}
+
+function openEditItemDialog(index) {
+  const current = form.value.items[index];
+  if (!current) return;
+  itemDialogIndex.value = index;
+  itemDraft.value = cloneItem(current);
+  itemDialogErrors.value = {};
+  itemDialogOpen.value = true;
+  void loadStockItems();
+  void loadSupplierSuggestions();
+}
+
+function closeItemDialog() {
+  itemDialogOpen.value = false;
+}
+
+function confirmItemDialog() {
+  const errors = {};
+  if (!String(itemDraft.value.item_name || "").trim()) {
+    errors.name = t("itemNameRequired");
+  }
+  if (!Number(itemDraft.value.quantity) || Number(itemDraft.value.quantity) <= 0) {
+    errors.qty = t("quantityRequired");
+  }
+  if (!itemDraft.value.unit) errors.unit = t("unitRequired");
+  itemDialogErrors.value = errors;
+  if (Object.keys(errors).length) return;
+
+  const row = cloneItem(itemDraft.value);
+  if (supplierMode.value === "all") row.supplier = sharedSupplier.value;
+  if (itemDialogIndex.value == null) {
+    form.value.items.push(row);
+  } else {
+    form.value.items.splice(itemDialogIndex.value, 1, row);
+  }
+  itemDialogOpen.value = false;
+}
 
 const openCreate = () => {
   router.push({ name: "PurchasingNew" });
@@ -1507,6 +1601,11 @@ const save = async () => {
   if (firstKey) {
     if (!isNewPage.value) showToast(fieldErrors.value[firstKey], "error");
     await nextTick();
+    const itemMatch = firstKey.match(/^item-(\d+)-(name|qty|unit)$/);
+    if (isNewPage.value && itemMatch) {
+      openEditItemDialog(Number(itemMatch[1]));
+      return;
+    }
     const root = document.querySelector(`[data-field="${firstKey}"]`);
     const focusable = root?.querySelector("input, textarea, button, [tabindex]");
     (focusable || root)?.focus?.();
@@ -1788,7 +1887,6 @@ watch(
                     </SelectGroup>
                   </SelectContent>
                 </Select>
-                <p class="text-xs text-neutral-500">{{ t("purchasingCategoryHint") }}</p>
                 <FieldError v-if="fieldErrors.category">{{ fieldErrors.category }}</FieldError>
               </Field>
               <Field>
@@ -1825,7 +1923,6 @@ watch(
                   @update:model-value="(v) => (form.requestor_id = v ?? '')"
                   @search="(q) => loadColleagues(q)"
                 />
-                <p class="text-xs text-neutral-500">{{ t("requestorHint") }}</p>
               </Field>
               <Field>
                 <FieldLabel>
@@ -1852,7 +1949,7 @@ watch(
             :done="itemsReady"
           >
             <template #actions>
-              <Button type="button" variant="outline" size="sm" class="h-8" @click="addItemRow">
+              <Button type="button" variant="outline" size="sm" class="h-8" @click="openAddItemDialog">
                 <Plus class="h-3.5 w-3.5" />
                 {{ t("addItem") }}
               </Button>
@@ -1898,155 +1995,60 @@ watch(
                 <p class="text-xs text-neutral-500">{{ t("supplierAllHint") }}</p>
               </Field>
             </div>
-            <FieldError v-if="fieldErrors.items" class="mb-3">{{ fieldErrors.items }}</FieldError>
-            <div class="divide-y divide-neutral-100">
-              <div
+            <FieldError v-if="fieldErrors.items" class="mb-3" data-field="items">
+              {{ fieldErrors.items }}
+            </FieldError>
+            <div
+              v-if="!form.items.length"
+              class="rounded-lg border border-dashed border-neutral-200 px-4 py-8 text-center text-sm text-neutral-500"
+            >
+              {{ t("itemsEmptyHint") }}
+            </div>
+            <ItemGroup v-else>
+              <Item
                 v-for="(item, index) in form.items"
                 :key="index"
-                class="grid gap-4 py-4 first:pt-0 last:pb-0"
+                variant="outline"
               >
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-medium text-neutral-500 tabular-nums">#{{ index + 1 }}</span>
+                <ItemMedia v-if="itemThumbUrl(item)" variant="image">
+                  <img :src="itemThumbUrl(item)" alt="" />
+                </ItemMedia>
+                <ItemMedia v-else variant="icon" class="size-10 rounded-sm border bg-muted">
+                  <Package class="size-4 text-muted-foreground" />
+                </ItemMedia>
+                <ItemContent>
+                  <ItemTitle>
+                    {{
+                      pickLocaleFromBilingual(item.item_name, locale) ||
+                      item.item_name ||
+                      t("itemName")
+                    }}
+                  </ItemTitle>
+                  <ItemDescription>{{ itemListDescription(item) }}</ItemDescription>
+                </ItemContent>
+                <ItemActions>
                   <Button
-                    v-if="form.items.length > 1"
                     type="button"
                     variant="ghost"
-                    class="h-8 gap-1 px-2 text-red-600"
+                    size="icon-sm"
+                    :aria-label="t('editItem')"
+                    @click="openEditItemDialog(index)"
+                  >
+                    <Pencil class="size-3.5" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    class="text-red-600"
+                    :aria-label="t('removeItem')"
                     @click="removeItemRow(index)"
                   >
-                    <Trash2 class="h-3.5 w-3.5" />
-                    {{ t("removeItem") }}
+                    <Trash2 class="size-3.5" />
                   </Button>
-                </div>
-                <Field>
-                  <FieldLabel>
-                    {{ t("stockItemLabel") }}
-                    <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
-                  </FieldLabel>
-                  <Combobox
-                    :model-value="item.stock_sku || null"
-                    :items="stockComboItems"
-                    :placeholder="t('stockItemPlaceholder')"
-                    :search-placeholder="t('stockItemSearch')"
-                    :empty-text="t('stockItemEmpty')"
-                    :loading="stockLoading"
-                    :disabled="stockPhotoBusy"
-                    show-clear
-                    remote
-                    @update:model-value="(v) => pickStockItem(item, v)"
-                    @search="(q) => loadStockItems(q)"
-                  />
-                  <div
-                    v-if="stockFor(item)"
-                    :class="cn('rounded-lg border px-3 py-2 text-xs leading-relaxed', stockLevelClass(stockFor(item)))"
-                    role="status"
-                  >
-                    <div class="font-medium">
-                      {{ t("stockOnHand") }}:
-                      <span class="font-mono tabular-nums">{{ stockFor(item).stock }}</span>
-                      · {{ t("stockMinimum") }}:
-                      <span class="font-mono tabular-nums">{{ stockFor(item).min_stock }}</span>
-                    </div>
-                    <div>{{ stockLevelText(stockFor(item)) }}</div>
-                  </div>
-                  <p v-else-if="!stockAvailable" class="text-xs text-amber-700">
-                    {{ t("stockItemUnavailable") }}
-                  </p>
-                  <p v-else class="text-xs text-neutral-500">{{ t("stockItemHint") }}</p>
-                </Field>
-                <Field :data-field="`item-${index}-name`" :invalid="Boolean(fieldErrors[`item-${index}-name`])">
-                  <FieldLabel>
-                    {{ t("itemName") }}
-                    <span class="text-red-600">*</span>
-                  </FieldLabel>
-                  <Textarea
-                    v-model="item.item_name"
-                    :rows="2"
-                    :invalid="Boolean(fieldErrors[`item-${index}-name`])"
-                  />
-                  <FieldError v-if="fieldErrors[`item-${index}-name`]">
-                    {{ fieldErrors[`item-${index}-name`] }}
-                  </FieldError>
-                </Field>
-                <div class="grid gap-4 sm:grid-cols-2">
-                  <Field :data-field="`item-${index}-qty`" :invalid="Boolean(fieldErrors[`item-${index}-qty`])">
-                    <FieldLabel>
-                      {{ t("quantity") }}
-                      <span class="text-red-600">*</span>
-                    </FieldLabel>
-                    <Input
-                      v-model="item.quantity"
-                      type="number"
-                      min="0.01"
-                      step="any"
-                      class="font-mono tabular-nums"
-                      :invalid="Boolean(fieldErrors[`item-${index}-qty`])"
-                    />
-                    <FieldError v-if="fieldErrors[`item-${index}-qty`]">
-                      {{ fieldErrors[`item-${index}-qty`] }}
-                    </FieldError>
-                  </Field>
-                  <Field :data-field="`item-${index}-unit`" :invalid="Boolean(fieldErrors[`item-${index}-unit`])">
-                    <FieldLabel>
-                      {{ t("unit") }}
-                      <span class="text-red-600">*</span>
-                    </FieldLabel>
-                    <Combobox
-                      :model-value="selectedUnit(item.unit)"
-                      :items="unitItems"
-                      :placeholder="t('selectUnit')"
-                      :search-placeholder="t('searchUnit')"
-                      :empty-text="t('noUnitResults')"
-                      @update:model-value="(v) => (item.unit = v)"
-                    />
-                    <p v-if="unitLoadFailed" class="text-xs text-red-600">{{ t("unitLoadFailed") }}</p>
-                    <FieldError v-if="fieldErrors[`item-${index}-unit`]">
-                      {{ fieldErrors[`item-${index}-unit`] }}
-                    </FieldError>
-                  </Field>
-                </div>
-                <Field v-if="supplierMode === 'item'">
-                  <FieldLabel>{{ t("supplier") }}</FieldLabel>
-                  <Combobox
-                    :model-value="item.supplier || null"
-                    :items="supplierItems"
-                    :placeholder="t('supplierPlaceholder')"
-                    :search-placeholder="t('supplierSearch')"
-                    :empty-text="t('supplierEmpty')"
-                    :loading="suppliersLoading"
-                    show-clear
-                    remote
-                    creatable
-                    @update:model-value="(v) => (item.supplier = v || '')"
-                    @search="(q) => loadSupplierSuggestions(q)"
-                  />
-                  <p class="text-xs text-neutral-500">{{ t("supplierHint") }}</p>
-                </Field>
-                <Field>
-                  <FieldLabel>
-                    {{ t("specsNote") }}
-                    <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
-                  </FieldLabel>
-                  <Textarea v-model="item.note" :rows="2" />
-                </Field>
-                <Field>
-                  <FieldLabel>
-                    {{ t("purchasingPicture") }}
-                    <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
-                  </FieldLabel>
-                  <UploadImage
-                    v-model="item.pictureFile"
-                    :existing-images="item.existingPicture"
-                    @existing-removed="
-                      () => {
-                        item.existingPicture = [];
-                        item.picture = null;
-                      }
-                    "
-                  />
-                </Field>
-              </div>
-            </div>
+                </ItemActions>
+              </Item>
+            </ItemGroup>
             <p class="mt-3 text-xs text-neutral-500">{{ t("bilingualAutoHint") }}</p>
           </FormSection>
 
@@ -2096,6 +2098,156 @@ watch(
         </FormLayout>
       </form>
     </div>
+
+    <Dialog
+      :open="itemDialogOpen"
+      :title="itemDialogIndex == null ? t('addItem') : t('editItem')"
+      class="max-w-lg"
+      actions-class="grid grid-cols-2"
+      @update:open="(v) => (itemDialogOpen = v)"
+    >
+      <div class="grid gap-4">
+        <Field>
+          <FieldLabel>
+            {{ t("stockItemLabel") }}
+            <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
+          </FieldLabel>
+          <Combobox
+            :model-value="itemDraft.stock_sku || null"
+            :items="stockComboItems"
+            :placeholder="t('stockItemPlaceholder')"
+            :search-placeholder="t('stockItemSearch')"
+            :empty-text="t('stockItemEmpty')"
+            :loading="stockLoading"
+            :disabled="stockPhotoBusy"
+            show-clear
+            remote
+            @update:model-value="(v) => pickStockItem(itemDraft, v)"
+            @search="(q) => loadStockItems(q)"
+          />
+          <div
+            v-if="stockFor(itemDraft)"
+            :class="
+              cn(
+                'rounded-lg border px-3 py-2 text-xs leading-relaxed',
+                stockLevelClass(stockFor(itemDraft)),
+              )
+            "
+            role="status"
+          >
+            <div class="font-medium">
+              {{ t("stockOnHand") }}:
+              <span class="font-mono tabular-nums">{{ stockFor(itemDraft).stock }}</span>
+              · {{ t("stockMinimum") }}:
+              <span class="font-mono tabular-nums">{{ stockFor(itemDraft).min_stock }}</span>
+            </div>
+            <div>{{ stockLevelText(stockFor(itemDraft)) }}</div>
+          </div>
+          <p v-else-if="!stockAvailable" class="text-xs text-amber-700">
+            {{ t("stockItemUnavailable") }}
+          </p>
+          <p v-else class="text-xs text-neutral-500">{{ t("stockItemHint") }}</p>
+        </Field>
+        <Field :invalid="Boolean(itemDialogErrors.name)">
+          <FieldLabel>
+            {{ t("itemName") }}
+            <span class="text-red-600">*</span>
+          </FieldLabel>
+          <Textarea
+            v-model="itemDraft.item_name"
+            :rows="2"
+            :invalid="Boolean(itemDialogErrors.name)"
+          />
+          <FieldError v-if="itemDialogErrors.name">{{ itemDialogErrors.name }}</FieldError>
+        </Field>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <Field :invalid="Boolean(itemDialogErrors.qty)">
+            <FieldLabel>
+              {{ t("quantity") }}
+              <span class="text-red-600">*</span>
+            </FieldLabel>
+            <Input
+              v-model="itemDraft.quantity"
+              type="number"
+              min="0.01"
+              step="any"
+              class="font-mono tabular-nums"
+              :invalid="Boolean(itemDialogErrors.qty)"
+            />
+            <FieldError v-if="itemDialogErrors.qty">{{ itemDialogErrors.qty }}</FieldError>
+          </Field>
+          <Field :invalid="Boolean(itemDialogErrors.unit)">
+            <FieldLabel>
+              {{ t("unit") }}
+              <span class="text-red-600">*</span>
+            </FieldLabel>
+            <Combobox
+              :model-value="selectedUnit(itemDraft.unit)"
+              :items="unitItems"
+              :placeholder="t('selectUnit')"
+              :search-placeholder="t('searchUnit')"
+              :empty-text="t('noUnitResults')"
+              @update:model-value="(v) => (itemDraft.unit = v)"
+            />
+            <p v-if="unitLoadFailed" class="text-xs text-red-600">{{ t("unitLoadFailed") }}</p>
+            <FieldError v-if="itemDialogErrors.unit">{{ itemDialogErrors.unit }}</FieldError>
+          </Field>
+        </div>
+        <Field v-if="supplierMode === 'item'">
+          <FieldLabel>{{ t("supplier") }}</FieldLabel>
+          <Combobox
+            :model-value="itemDraft.supplier || null"
+            :items="supplierItems"
+            :placeholder="t('supplierPlaceholder')"
+            :search-placeholder="t('supplierSearch')"
+            :empty-text="t('supplierEmpty')"
+            :loading="suppliersLoading"
+            show-clear
+            remote
+            creatable
+            @update:model-value="(v) => (itemDraft.supplier = v || '')"
+            @search="(q) => loadSupplierSuggestions(q)"
+          />
+          <p class="text-xs text-neutral-500">{{ t("supplierHint") }}</p>
+        </Field>
+        <Field>
+          <FieldLabel>
+            {{ t("specsNote") }}
+            <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
+          </FieldLabel>
+          <Textarea v-model="itemDraft.note" :rows="2" />
+        </Field>
+        <Field>
+          <FieldLabel>
+            {{ t("purchasingPicture") }}
+            <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
+          </FieldLabel>
+          <UploadImage
+            v-model="itemDraft.pictureFile"
+            :existing-images="itemDraft.existingPicture"
+            @existing-removed="
+              () => {
+                itemDraft.existingPicture = [];
+                itemDraft.picture = null;
+              }
+            "
+          />
+        </Field>
+      </div>
+      <template #actions>
+        <Button type="button" variant="outline" class="h-11 w-full" @click="closeItemDialog">
+          {{ t("cancel") }}
+        </Button>
+        <Button
+          type="button"
+          class="h-11 w-full"
+          :disabled="stockPhotoBusy"
+          @click="confirmItemDialog"
+        >
+          {{ itemDialogIndex == null ? t("addItem") : t("saveItem") }}
+        </Button>
+      </template>
+    </Dialog>
 
     <div v-if="!isDetailPage && !isNewPage" class="space-y-6">
       <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
