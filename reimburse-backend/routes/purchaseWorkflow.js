@@ -11,7 +11,9 @@ const {
 const invoiceDir = path.join(__dirname, "..", "private", "invoices");
 
 function hasCommercial(user) {
-  return Boolean(user?.purchasing_commercial);
+  if (!user) return false;
+  if (user.purchasing_commercial) return true;
+  return ["finance", "admin", "superadmin"].includes(user.role);
 }
 
 function present(order, user) {
@@ -70,10 +72,21 @@ async function decorate(db, order) {
   if (!order) return order;
   const posts = await loadPosts(db, order.id);
   const [invoices] = await db.query(
-    `SELECT id, supplier, invoice_number, invoice_date, currency, status, total, variance_reason
+    `SELECT id, supplier, invoice_number, invoice_date, currency, status, total, variance_reason, attachment_path
      FROM purchasing_invoices WHERE order_id = ? ORDER BY id ASC`,
     [order.id],
   );
+  let invoiceLines = [];
+  if (invoices.length) {
+    const [lineRows] = await db.query(
+      `SELECT l.invoice_id, l.item_id, l.quantity, l.unit, l.unit_price, i.item_name
+       FROM purchasing_invoice_lines l
+       LEFT JOIN purchasing_order_items i ON i.id = l.item_id
+       WHERE l.invoice_id IN (${invoices.map(() => "?").join(",")})`,
+      invoices.map((row) => row.id),
+    );
+    invoiceLines = lineRows;
+  }
   const lines = [];
   const [itemRows] = await db.query(
     `SELECT * FROM purchasing_order_items WHERE order_id = ?`,
@@ -123,6 +136,16 @@ async function decorate(db, order) {
     status: row.status,
     total: row.total != null ? Number(row.total) : null,
     variance_reason: row.variance_reason,
+    attachment_path: row.attachment_path || null,
+    lines: invoiceLines
+      .filter((line) => line.invoice_id === row.id)
+      .map((line) => ({
+        item_id: line.item_id,
+        item_name: line.item_name || "",
+        quantity: line.quantity != null ? Number(line.quantity) : null,
+        unit: line.unit || "",
+        unit_price: line.unit_price != null ? Number(line.unit_price) : null,
+      })),
   }));
   order.workflow_linked = order.items.some((item) => Number(item.workflow_linked) === 1);
   return order;

@@ -126,6 +126,7 @@ module.exports = function registerPurchasingRoutes({
       urgency: row.urgency,
       status: deriveOrderStatus(mappedItems),
       note: row.note || "",
+      quotation_no: row.quotation_no || "",
       request_date: formatDateTime(row.request_date),
       received_proof_image: row.received_proof_image || null,
       received_note: row.received_note || "",
@@ -848,6 +849,7 @@ module.exports = function registerPurchasingRoutes({
           ? req.body.urgency
           : "medium";
         const note = String(req.body.note || "").trim();
+        const quotationNo = String(req.body.quotation_no || "").trim();
 
         const requestorResolved = await resolveRequestorId(
           req,
@@ -865,14 +867,15 @@ module.exports = function registerPurchasingRoutes({
 
         const [result] = await db.query(
           `INSERT INTO purchasing_orders
-            (company_id, requestor_id, created_by_id, po_code, category, urgency, status,
+            (company_id, requestor_id, created_by_id, po_code, quotation_no, category, urgency, status,
              note, request_date, status_updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, NOW(), NOW())`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, NOW(), NOW())`,
           [
             scope.companyId,
             requestorId,
             req.user.id,
             poCode,
+            quotationNo || null,
             category,
             urgency,
             note || null,
@@ -963,6 +966,10 @@ module.exports = function registerPurchasingRoutes({
           req.body.note != null
             ? String(req.body.note).trim()
             : existing.note || "";
+        const quotationNo =
+          req.body.quotation_no != null
+            ? String(req.body.quotation_no).trim()
+            : existing.quotation_no || "";
 
         let received_proof_image = existing.received_proof_image;
         let received_note = existing.received_note || "";
@@ -1156,13 +1163,14 @@ module.exports = function registerPurchasingRoutes({
 
         await db.query(
           `UPDATE purchasing_orders SET
-            requestor_id = ?, urgency = ?, note = ?,
+            requestor_id = ?, urgency = ?, note = ?, quotation_no = ?,
             received_proof_image = ?, received_note = ?, received_at = ?
            WHERE id = ?`,
           [
             requestorId,
             urgency,
             note || null,
+            quotationNo || null,
             received_proof_image,
             received_note || null,
             derivedStatus === "received"

@@ -366,6 +366,20 @@ export default {
     return response.data;
   },
 
+  async uploadPurchaseInvoice(file) {
+    const body = new FormData();
+    body.append("file", file);
+    const response = await api.post("/purchasing/invoices/upload", body);
+    return response.data;
+  },
+
+  async getPurchaseInvoiceFile(invoiceId) {
+    const response = await api.get(`/purchasing/invoices/${invoiceId}/file`, {
+      responseType: "blob",
+    });
+    return response.data;
+  },
+
   async matchPurchaseInvoice(invoiceId, data) {
     const response = await api.post(`/purchasing/invoices/${invoiceId}/match`, data);
     return response.data;

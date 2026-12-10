@@ -1,9 +1,11 @@
 <script setup>
 import { computed, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ChevronDown,
   ChevronRight,
   Eye,
   FileDown,
@@ -55,6 +57,9 @@ import { formatLocaleDate } from "@/utils/formatters";
 
 const { t, locale } = useI18n();
 const { showToast } = useToast();
+const route = useRoute();
+const router = useRouter();
+const isDetailPage = computed(() => route.name === "PurchasingDetail");
 const { companyFilterItems, loadCompanies } = useCompanies();
 
 const currentUser = computed(() => {
@@ -160,6 +165,7 @@ function emptyForm() {
     urgency: "medium",
     status: "pending",
     note: "",
+    quotation_no: "",
     items: [emptyItem()],
     received_note: "",
     receivedProofFile: null,
@@ -472,6 +478,7 @@ const invoiceDraft = ref({
   itemId: "",
   quantity: "",
   unitPrice: "",
+  file: null,
 });
 const savingInvoice = ref(false);
 const matchingInvoiceId = ref(null);
@@ -484,12 +491,19 @@ const saveInvoice = async () => {
     const line = (detailItem.value.items || []).find(
       (item) => String(item.id) === String(invoiceDraft.value.itemId),
     );
+    let attachmentPath = null;
+    if (invoiceDraft.value.file instanceof File) {
+      const uploaded = await api.uploadPurchaseInvoice(invoiceDraft.value.file);
+      if (!uploaded.success) throw new Error("upload failed");
+      attachmentPath = uploaded.attachmentPath;
+    }
     const response = await api.createPurchaseInvoice(detailItem.value.id, {
       supplier: placeSupplier.value || line?.supplier || detailItem.value.items?.[0]?.supplier,
       invoiceNumber: invoiceDraft.value.number,
       invoiceDate: invoiceDraft.value.date || null,
       total: invoiceDraft.value.total === "" ? null : Number(invoiceDraft.value.total),
       currency: "IDR",
+      attachmentPath,
       lines: line
         ? [
             {
@@ -504,7 +518,7 @@ const saveInvoice = async () => {
     });
     if (response.success) {
       detailItem.value = response.order;
-      invoiceDraft.value = { number: "", date: "", total: "", itemId: "", quantity: "", unitPrice: "" };
+      invoiceDraft.value = { number: "", date: "", total: "", itemId: "", quantity: "", unitPrice: "", file: null };
       showToast(t("saveInvoice"), "success");
     }
   } catch (error) {
@@ -560,7 +574,7 @@ const placeLinkedOrder = async () => {
     if (response.success) {
       detailItem.value = response.order;
       showToast(t("placeOrder"), "success");
-      await load();
+      if (!isDetailPage.value) await load();
     }
   } catch (error) {
     showToast(error.response?.data?.error || t("failedToLoadPurchasing"), "error");
@@ -887,6 +901,7 @@ const openEdit = async (row) => {
     urgency: row.urgency,
     status: row.status,
     note: row.note || "",
+    quotation_no: row.quotation_no || "",
     items: (row.items || []).map((item) => ({
       id: item.id,
       item_name: item.item_name,
@@ -908,7 +923,6 @@ const openEdit = async (row) => {
   existingReceivedProof.value = row.received_proof_image
     ? [{ url: getImageUrl(row.received_proof_image) }]
     : [];
-  showDetailModal.value = false;
   showFormModal.value = true;
   void loadStockItems().then(hydrateStockInfo);
 };
@@ -1074,7 +1088,7 @@ async function loadLinkedIncoming(order) {
   }
 }
 
-const openDetail = (row) => {
+const applyDetail = (row) => {
   detailItem.value = row;
   detailStatus.value =
     row.status === "partial" ? "ordered" : row.status || "pending";
@@ -1085,9 +1099,42 @@ const openDetail = (row) => {
     ? [{ url: getImageUrl(row.received_proof_image) }]
     : [];
   initDetailItemStatuses(row);
-  showStatusModal.value = false;
-  showDetailModal.value = true;
   void loadLinkedIncoming(row);
+};
+
+const openDetail = (row) => {
+  if (!row?.id) return;
+  router.push({ name: "PurchasingDetail", params: { id: row.id } });
+};
+
+const loadDetailPage = async (id) => {
+  if (!id) return;
+  try {
+    loading.value = true;
+    const response = await api.getPurchasingOrder(id);
+    if (response.success && response.order) {
+      canCommercial.value = !!response.canCommercial;
+      applyDetail(response.order);
+    }
+  } catch (error) {
+    showToast(
+      error.response?.data?.error || t("failedToLoadPurchasing"),
+      "error",
+    );
+  } finally {
+    loading.value = false;
+  }
+};
+
+const openInvoiceFile = async (invoiceId) => {
+  try {
+    const blob = await api.getPurchaseInvoiceFile(invoiceId);
+    const url = URL.createObjectURL(blob);
+    window.open(url, "_blank", "noopener");
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch {
+    showToast(t("failedToLoadPurchasing"), "error");
+  }
 };
 
 watch(showDetailModal, (open) => {
@@ -1112,20 +1159,15 @@ const startStatusEdit = () => {
     ? [{ url: getImageUrl(detailItem.value.received_proof_image) }]
     : [];
   initDetailItemStatuses(detailItem.value);
-  // Swap: never stack status on top of detail
-  showDetailModal.value = false;
   showStatusModal.value = true;
 };
 
 const backFromStatusEdit = () => {
   showStatusModal.value = false;
-  if (detailItem.value) showDetailModal.value = true;
 };
 
 const onStatusModalOpen = (open) => {
   showStatusModal.value = open;
-  // Backdrop / Esc close → return to detail (one modal at a time)
-  if (!open && detailItem.value) showDetailModal.value = true;
 };
 
 const saveDetailStatus = async () => {
@@ -1214,9 +1256,9 @@ const saveDetailStatus = async () => {
         : [];
       initDetailItemStatuses(detailItem.value);
       showStatusModal.value = false;
-      showDetailModal.value = true;
       showToast(t("purchasingUpdated"), "success");
-      await load();
+      if (isDetailPage.value) await loadDetailPage(detailItem.value.id);
+      else await load();
     }
   } catch (error) {
     showToast(
@@ -1318,6 +1360,7 @@ const save = async () => {
       category: form.value.category,
       urgency: form.value.urgency,
       note: orderNote,
+      quotation_no: String(form.value.quotation_no || "").trim(),
       items: payloadItems,
     };
 
@@ -1363,7 +1406,8 @@ const save = async () => {
         "success",
       );
       closeForm();
-      await load();
+      if (isDetailPage.value) await loadDetailPage(route.params.id);
+      else await load();
     }
   } catch (error) {
     showToast(
@@ -1429,13 +1473,25 @@ async function loadWarehouseUnits() {
 onMounted(async () => {
   await syncUserFlags();
   if (isSuperadmin.value) await loadCompanies();
-  await Promise.all([load(), loadColleagues(), loadWarehouseUnits()]);
+  await loadWarehouseUnits();
+  if (isDetailPage.value) {
+    await loadDetailPage(route.params.id);
+    return;
+  }
+  await Promise.all([load(), loadColleagues()]);
 });
+
+watch(
+  () => route.params.id,
+  (id) => {
+    if (isDetailPage.value && id) void loadDetailPage(id);
+  },
+);
 </script>
 
 <template>
   <AppShell>
-    <div class="space-y-6">
+    <div v-if="!isDetailPage" class="space-y-6">
       <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 class="text-2xl font-semibold tracking-tight text-neutral-900">
@@ -2048,6 +2104,11 @@ onMounted(async () => {
         </div>
 
         <div class="space-y-2">
+          <Label>{{ t("quotationNo") }}</Label>
+          <Input v-model="form.quotation_no" class="h-11" />
+        </div>
+
+        <div class="space-y-2">
           <Label>{{ t("requestor") }}</Label>
           <Combobox
             :model-value="form.requestor_id"
@@ -2274,27 +2335,62 @@ onMounted(async () => {
     </Dialog>
 
     <!-- Detail PO -->
-    <Dialog
-      :open="showDetailModal"
-      :title="detailItem?.po_code || t('purchasingDetail')"
-      class="max-w-5xl"
-      actions-class="flex w-full flex-col gap-2 sm:flex-row sm:justify-end"
-      @update:open="(v) => (showDetailModal = v)"
-    >
-      <div v-if="detailItem" class="space-y-5">
-        <div class="flex flex-wrap items-center gap-2">
-          <Badge :class="statusBadgeClass(detailItem.status)">
-            {{ labelStatus(detailItem.status) }}
-          </Badge>
-          <Badge :class="urgencyBadgeClass(detailItem.urgency)">
-            {{ labelUrgency(detailItem.urgency) }}
-          </Badge>
-          <Badge v-if="detailItem.category" variant="outline">
-            {{ detailItem.category === "mixed" ? t("purchasingCatMixed") : labelCategory(detailItem.category) }}
-          </Badge>
-          <span class="font-mono text-sm text-neutral-600">
-            {{ detailItem.po_code }}
-          </span>
+    <div v-if="isDetailPage" class="space-y-6">
+      <div v-if="loading && !detailItem" class="space-y-3" aria-busy="true">
+        <DataSkeleton variant="cards" :rows="4" />
+      </div>
+      <div v-else-if="detailItem" class="space-y-5">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div class="space-y-2">
+            <h1 class="font-mono text-2xl font-semibold tracking-tight text-neutral-900">
+              {{ detailItem.po_code }}
+            </h1>
+            <div class="flex flex-wrap items-center gap-2">
+              <Badge :class="statusBadgeClass(detailItem.status)">
+                {{ labelStatus(detailItem.status) }}
+              </Badge>
+              <Badge :class="urgencyBadgeClass(detailItem.urgency)">
+                {{ labelUrgency(detailItem.urgency) }}
+              </Badge>
+              <Badge v-if="detailItem.category" variant="outline">
+                {{ detailItem.category === "mixed" ? t("purchasingCatMixed") : labelCategory(detailItem.category) }}
+              </Badge>
+              <span v-if="detailItem.quotation_no" class="text-sm text-neutral-600">
+                {{ t("quotationNo") }}
+                <span class="font-mono text-neutral-900">{{ detailItem.quotation_no }}</span>
+              </span>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <Button variant="outline" class="h-11" @click="router.push({ name: 'Purchasing' })">
+              {{ t("back") }}
+            </Button>
+            <Button
+              variant="outline"
+              class="h-11"
+              :loading="exportingPoId === detailItem.id"
+              :disabled="exportingPoId !== null && exportingPoId !== detailItem.id"
+              @click="exportPo(detailItem)"
+            >
+              <FileDown v-if="exportingPoId !== detailItem.id" class="h-4 w-4" />
+              {{ t("exportPDF") }}
+            </Button>
+            <Button
+              v-if="canEditRow(detailItem)"
+              variant="outline"
+              class="h-11"
+              @click="openEdit(detailItem)"
+            >
+              {{ t("editPurchasing") }}
+            </Button>
+            <Button
+              v-if="canManageStatus && detailItem.status !== 'received'"
+              class="h-11"
+              @click="startStatusEdit"
+            >
+              {{ t("updateStatus") }}
+            </Button>
+          </div>
         </div>
 
         <div
@@ -2424,37 +2520,29 @@ onMounted(async () => {
 
         <div
           v-if="linkedIncomingLoading || linkedIncomingError || linkedIncomingDocs.length"
-          class="space-y-4"
+          class="space-y-3"
         >
           <div class="text-sm font-medium text-neutral-900">
             {{ t("barangMasukDetail") }}
           </div>
-          <DataSkeleton v-if="linkedIncomingLoading" variant="cards" :rows="3" />
+          <DataSkeleton v-if="linkedIncomingLoading" variant="cards" :rows="2" />
           <p v-else-if="linkedIncomingError" class="text-sm text-neutral-500">
             {{ linkedIncomingError }}
           </p>
-          <div
+          <details
             v-for="doc in linkedIncomingDocs"
             :key="doc.id"
-            class="space-y-4 rounded-xl border border-neutral-200 bg-white p-4"
+            class="rounded-xl border border-neutral-200 bg-white"
           >
-            <div class="space-y-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <h3 class="font-mono text-base font-semibold tracking-tight text-neutral-950">
-                  {{ doc.documentNumber }}
-                </h3>
-                <Badge :class="stockSyncBadgeClass(doc.stockSyncStatus)">
-                  {{ stockSyncLabel(doc.stockSyncStatus) }}
-                </Badge>
-              </div>
-              <p class="text-sm text-neutral-600">
-                {{ doc.supplier || "—" }}
-                ·
-                {{ formatLocaleDate(doc.documentDate, locale) }}
-              </p>
-            </div>
-
-            <div class="grid gap-4 md:grid-cols-2">
+            <summary class="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+              <ChevronDown class="h-4 w-4 text-neutral-500" />
+              <Badge :class="stockSyncBadgeClass(doc.stockSyncStatus)">
+                {{ stockSyncLabel(doc.stockSyncStatus) }}
+              </Badge>
+              <span class="text-sm font-medium text-neutral-900">{{ doc.receiverName || "—" }}</span>
+              <span class="text-sm text-neutral-600">{{ doc.supplier || "—" }}</span>
+            </summary>
+            <div class="grid gap-4 border-t border-neutral-200 p-4 md:grid-cols-2">
               <div class="rounded-xl border border-neutral-200 p-4">
                 <div class="mb-3 text-sm font-medium text-neutral-900">
                   {{ t("barangMasukDokumen") }}
@@ -2687,18 +2775,35 @@ onMounted(async () => {
                 </div>
               </div>
             </div>
-          </div>
+          </details>
         </div>
       </div>
 
       <div
         v-if="canCommercial && (detailItem?.workflow_linked || detailItem?.delivery_status)"
-        class="space-y-3 rounded-lg border border-neutral-200 p-3 text-sm"
+        class="space-y-3 rounded-xl border border-neutral-200 p-4 text-sm"
       >
-        <p>{{ t("invoiceWaiting") }}: {{ workflowLabel(detailItem.invoice_status) }}</p>
-        <div class="space-y-2 border-t border-neutral-200 pt-3">
-          <div v-for="invoice in detailItem.invoices || []" :key="invoice.id" class="space-y-2 rounded-md bg-neutral-50 p-2">
-            <p>{{ invoice.invoice_number }} · {{ workflowLabel(invoice.status) }}</p>
+        <p class="font-medium text-neutral-900">{{ t("supplierInvoice") }}</p>
+        <p class="text-neutral-600">{{ t("invoiceWaiting") }}: {{ workflowLabel(detailItem.invoice_status) }}</p>
+        <div class="space-y-3 border-t border-neutral-200 pt-3">
+          <div v-for="invoice in detailItem.invoices || []" :key="invoice.id" class="space-y-2 rounded-lg bg-neutral-50 p-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <p class="font-medium text-neutral-900">{{ invoice.invoice_number }} · {{ workflowLabel(invoice.status) }}</p>
+              <Button
+                v-if="invoice.attachment_path"
+                type="button"
+                variant="outline"
+                class="h-9"
+                @click="openInvoiceFile(invoice.id)"
+              >
+                {{ t("viewInvoice") }}
+              </Button>
+            </div>
+            <ul v-if="invoice.lines?.length" class="space-y-1 text-neutral-700">
+              <li v-for="line in invoice.lines" :key="`${invoice.id}-${line.item_id}`" class="tabular-nums">
+                {{ displayLocalized(line.item_name) }} · {{ line.quantity }} {{ line.unit }} · {{ line.unit_price ?? "—" }}
+              </li>
+            </ul>
             <div class="flex flex-col gap-2 sm:flex-row">
               <Input v-model="varianceReason" :placeholder="t('varianceReason')" class="h-11" />
               <Button class="h-11" :loading="matchingInvoiceId === invoice.id" @click="matchInvoice(invoice.id, false)">
@@ -2709,28 +2814,55 @@ onMounted(async () => {
               </Button>
             </div>
           </div>
-          <div class="grid gap-2 sm:grid-cols-2">
-            <Input v-model="invoiceDraft.number" :placeholder="t('invoiceNumber')" class="h-11" />
-            <Input v-model="invoiceDraft.date" type="date" :placeholder="t('invoiceDate')" class="h-11" />
-            <Input v-model="invoiceDraft.total" inputmode="decimal" :placeholder="t('invoiceTotal')" class="h-11" />
-            <Select
-              :model-value="invoiceDraft.itemId"
-              :items="invoiceItemChoices"
-              @update:model-value="(value) => { invoiceDraft.itemId = value; }"
-            >
-              <SelectTrigger class="h-11 w-full">
-                <SelectValue :placeholder="t('items')" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem v-for="item in invoiceItemChoices" :key="item.value" :value="item.value">
-                    {{ item.label }}
-                  </SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            <Input v-model="invoiceDraft.quantity" inputmode="decimal" :placeholder="t('quantity')" class="h-11" />
-            <Input v-model="invoiceDraft.unitPrice" inputmode="decimal" :placeholder="t('unitPrice')" class="h-11" />
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div class="space-y-2">
+              <Label>{{ t("invoiceNumber") }}</Label>
+              <Input v-model="invoiceDraft.number" class="h-11" />
+            </div>
+            <div class="space-y-2">
+              <Label>{{ t("invoiceDate") }}</Label>
+              <Input v-model="invoiceDraft.date" type="date" class="h-11" />
+            </div>
+            <div class="space-y-2">
+              <Label>{{ t("invoiceTotal") }}</Label>
+              <Input v-model="invoiceDraft.total" inputmode="decimal" class="h-11" />
+            </div>
+            <div class="space-y-2">
+              <Label>{{ t("items") }}</Label>
+              <Select
+                :model-value="invoiceDraft.itemId"
+                :items="invoiceItemChoices"
+                @update:model-value="(value) => { invoiceDraft.itemId = value; }"
+              >
+                <SelectTrigger class="h-11 w-full">
+                  <SelectValue :placeholder="t('items')" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem v-for="item in invoiceItemChoices" :key="item.value" :value="item.value">
+                      {{ item.label }}
+                    </SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+            <div class="space-y-2">
+              <Label>{{ t("quantity") }}</Label>
+              <Input v-model="invoiceDraft.quantity" inputmode="decimal" class="h-11" />
+            </div>
+            <div class="space-y-2">
+              <Label>{{ t("unitPrice") }}</Label>
+              <Input v-model="invoiceDraft.unitPrice" inputmode="decimal" class="h-11" />
+            </div>
+            <div class="space-y-2 sm:col-span-2">
+              <Label>{{ t("supplierInvoice") }}</Label>
+              <Input
+                type="file"
+                accept="application/pdf,image/*"
+                class="h-11"
+                @change="(event) => { invoiceDraft.file = event.target.files?.[0] || null; }"
+              />
+            </div>
             <Button class="h-11 sm:col-span-2" :loading="savingInvoice" @click="saveInvoice">
               {{ t("saveInvoice") }}
             </Button>
@@ -2747,44 +2879,7 @@ onMounted(async () => {
           {{ t("placeOrder") }}
         </Button>
       </div>
-
-      <template #actions>
-        <Button
-          variant="outline"
-          class="h-11 w-full sm:w-auto"
-          :loading="exportingPoId === detailItem?.id"
-          :disabled="!detailItem || (exportingPoId !== null && exportingPoId !== detailItem.id)"
-          @click="exportPo(detailItem)"
-        >
-          <FileDown v-if="exportingPoId !== detailItem?.id" class="h-4 w-4" />
-          {{ t("exportPDF") }}
-        </Button>
-        <Button
-          variant="outline"
-          class="h-11 w-full sm:w-auto"
-          @click="showDetailModal = false"
-        >
-          {{ t("close") }}
-        </Button>
-        <Button
-          v-if="detailItem && canEditRow(detailItem)"
-          variant="outline"
-          class="h-11 w-full sm:w-auto"
-          @click="openEdit(detailItem)"
-        >
-          {{ t("editPurchasing") }}
-        </Button>
-        <Button
-          v-if="
-            detailItem && canManageStatus && detailItem.status !== 'received'
-          "
-          class="h-11 w-full sm:w-auto"
-          @click="startStatusEdit"
-        >
-          {{ t("updateStatus") }}
-        </Button>
-      </template>
-    </Dialog>
+    </div>
 
     <!-- Perbarui status PO -->
     <Dialog

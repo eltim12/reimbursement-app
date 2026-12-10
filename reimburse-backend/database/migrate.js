@@ -571,6 +571,13 @@ async function migrate(existingDb = null) {
       }
     }
 
+    if (!(await columnExists(db, "purchasing_orders", "quotation_no"))) {
+      await db.query(
+        "ALTER TABLE purchasing_orders ADD COLUMN quotation_no VARCHAR(80) NULL AFTER po_code",
+      );
+      console.log("✓ purchasing_orders.quotation_no");
+    }
+
     if (!(await columnExists(db, "users", "purchasing_commercial"))) {
       await db.query(
         "ALTER TABLE users ADD COLUMN purchasing_commercial TINYINT NOT NULL DEFAULT 0 AFTER purchasing_editor",
