@@ -1371,27 +1371,32 @@ async function hydrateIncomingAttachments(orderId, docId, attachments) {
   return rows;
 }
 
+function receiptsForItem(item) {
+  const receipts = Array.isArray(detailItem.value?.receipts)
+    ? detailItem.value.receipts
+    : [];
+  return receipts.filter(
+    (row) =>
+      Number(row.item_id) === Number(item?.id) &&
+      !row.exception_code &&
+      String(row.document_number || row.document_id || "").trim(),
+  );
+}
+
 async function loadLinkedIncoming(order) {
   revokeLinkedIncomingBlobs();
   linkedIncomingDocs.value = [];
   linkedIncomingError.value = "";
-  const receipts = Array.isArray(order?.receipts) ? order.receipts : [];
-  const docIds = [
-    ...new Set(
-      receipts
-        .map((row) => String(row.document_id || "").trim())
-        .filter(Boolean),
-    ),
-  ];
-  if (!order?.id || !docIds.length) return;
+  if (!order?.id) return;
 
   linkedIncomingLoading.value = true;
   try {
+    const response = await api.listPurchasingIncoming(order.id);
+    const listed = Array.isArray(response?.documents) ? response.documents : [];
     const docs = [];
-    for (const docId of docIds) {
-      const response = await api.getPurchasingIncoming(order.id, docId);
-      const document = response?.document;
-      if (!document) continue;
+    for (const document of listed) {
+      const docId = document?.id;
+      if (!docId) continue;
       docs.push({
         ...document,
         deliveryNotes: await hydrateIncomingAttachments(
@@ -1407,9 +1412,6 @@ async function loadLinkedIncoming(order) {
       });
     }
     linkedIncomingDocs.value = docs;
-    if (!docs.length) {
-      linkedIncomingError.value = t("barangMasukUnavailable");
-    }
   } catch {
     linkedIncomingError.value = t("barangMasukUnavailable");
   } finally {
@@ -3100,6 +3102,24 @@ watch(
                     >
                       {{ displayLocalized(item.note) }}
                     </div>
+                    <div
+                      v-if="item.workflow_linked"
+                      class="mt-1 text-xs tabular-nums text-neutral-500"
+                    >
+                      {{ t("receivedQty") }}
+                      {{ item.accepted_qty || 0 }} / {{ item.ordered_qty || item.quantity }}
+                      <span v-if="Number(item.outstanding_qty) > 0">
+                        · {{ t("remainingQty") }} {{ item.outstanding_qty }}
+                      </span>
+                    </div>
+                    <div
+                      v-if="receiptsForItem(item).length"
+                      class="mt-1 font-mono text-xs text-neutral-500"
+                    >
+                      {{
+                        [...new Set(receiptsForItem(item).map((row) => row.document_number).filter(Boolean))].join(", ")
+                      }}
+                    </div>
                   </td>
                   <td class="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
                     {{ item.quantity }}
@@ -3158,7 +3178,9 @@ watch(
           <p v-else-if="linkedIncomingError" class="text-sm text-neutral-500">
             {{ linkedIncomingError }}
           </p>
-          <p v-else-if="!linkedIncomingDocs.length" class="text-sm text-neutral-400">—</p>
+          <p v-else-if="!linkedIncomingDocs.length" class="text-sm text-neutral-500">
+            {{ t("barangMasukNone") }}
+          </p>
           <section
             v-for="doc in linkedIncomingDocs"
             :key="doc.id"
@@ -3341,7 +3363,9 @@ watch(
             <p v-else-if="linkedIncomingError" class="text-sm text-neutral-500">
               {{ linkedIncomingError }}
             </p>
-            <p v-else-if="!linkedIncomingDocs.length" class="text-sm text-neutral-400">—</p>
+            <p v-else-if="!linkedIncomingDocs.length" class="text-sm text-neutral-500">
+            {{ t("barangMasukNone") }}
+          </p>
             <Card v-for="doc in linkedIncomingDocs" :key="`stock-${doc.id}`">
               <CardHeader>
                 <CardTitle class="flex flex-wrap items-center gap-2">

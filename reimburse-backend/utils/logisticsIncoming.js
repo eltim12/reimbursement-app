@@ -31,6 +31,24 @@ async function logisticsFetch(path, options = {}) {
   }
 }
 
+async function fetchIncomingByPoCode(poCode) {
+  const code = String(poCode || "").trim();
+  if (!code) return { ok: true, documents: [] };
+  const qs = new URLSearchParams({ poCode: code });
+  const result = await logisticsFetch(`/api/internal/incoming?${qs}`);
+  if (!result.ok) {
+    if (result.error) return result;
+    const payload = await result.response.json().catch(() => ({}));
+    return {
+      ok: false,
+      status: result.status,
+      error: payload.error || "Logistics documents were not found",
+    };
+  }
+  const body = await result.response.json();
+  return { ok: true, documents: body.documents || [] };
+}
+
 async function fetchIncomingDocument(docId) {
   const result = await logisticsFetch(`/api/internal/incoming/${encodeURIComponent(docId)}`);
   if (!result.ok) {
@@ -67,6 +85,7 @@ async function fetchIncomingFile(docId, storageKey) {
 
 module.exports = {
   logisticsBase,
+  fetchIncomingByPoCode,
   fetchIncomingDocument,
   fetchIncomingFile,
 };

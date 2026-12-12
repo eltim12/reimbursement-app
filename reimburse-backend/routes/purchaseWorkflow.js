@@ -6,6 +6,7 @@ const { compressAndSaveImage } = require("../utils/imageCompression");
 const {
   fetchIncomingDocument,
   fetchIncomingFile,
+  fetchIncomingByPoCode,
 } = require("../utils/logisticsIncoming");
 
 const invoiceDir = path.join(__dirname, "..", "private", "invoices");
@@ -313,6 +314,40 @@ function registerPurchaseWorkflow({
       }
     },
   );
+
+  app.get("/api/internal/purchasing/by-code", async (req, res) => {
+    if (!internalOk(req)) return res.status(401).json({ error: "Unauthorized" });
+    const poCode = String(req.query.poCode || "").trim();
+    if (!poCode) return res.status(400).json({ error: "poCode is required" });
+    const [orders] = await db.query(
+      `SELECT id, po_code, status, company_id FROM purchasing_orders WHERE po_code = ? LIMIT 1`,
+      [poCode],
+    );
+    const order = orders[0];
+    if (!order) return res.status(404).json({ error: "Purchase order not found" });
+    const [itemRows] = await db.query(
+      `SELECT * FROM purchasing_order_items WHERE order_id = ? ORDER BY sort_order ASC, id ASC`,
+      [order.id],
+    );
+    const full = await decorate(db, { ...order, items: itemRows });
+    res.json({
+      order: {
+        id: full.id,
+        poCode: full.po_code,
+        status: full.status,
+        deliveryStatus: full.delivery_status,
+        lines: (full.items || []).map((item) => ({
+          id: item.id,
+          itemName: item.item_name,
+          unit: item.unit,
+          ordered: Number(item.ordered_qty || item.quantity || 0),
+          accepted: Number(item.accepted_qty || 0),
+          outstanding: Number(item.outstanding_qty || 0),
+          deliveryStatus: item.delivery_status || item.status,
+        })),
+      },
+    });
+  });
 
   app.get(
     "/api/internal/purchasing/open-lines",
@@ -670,6 +705,44 @@ function registerPurchaseWorkflow({
       };
     });
   }
+
+  /** Every surat jalan linked to this PO, including later partial receipts. */
+  app.get(
+    "/api/purchasing/:id/incoming",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      try {
+        const order = await orderOr404(req, res);
+        if (!order) return;
+        const posts = await loadPosts(db, order.id);
+        const ids = new Set(
+          posts.map((post) => String(post.logistics_doc_id || "").trim()).filter(Boolean),
+        );
+        const listed = await fetchIncomingByPoCode(order.po_code);
+        if (listed.ok) {
+          for (const doc of listed.documents || []) {
+            if (doc?.id) ids.add(String(doc.id));
+          }
+        }
+        const documents = [];
+        for (const docId of ids) {
+          const result = await fetchIncomingDocument(docId);
+          if (!result.ok || !result.document) continue;
+          const document = result.document;
+          documents.push({
+            ...document,
+            deliveryNotes: rewriteAttachmentUrls(order.id, docId, document.deliveryNotes),
+            goodsPhotos: rewriteAttachmentUrls(order.id, docId, document.goodsPhotos),
+          });
+        }
+        res.json({ success: true, documents });
+      } catch (error) {
+        console.error("purchasing-incoming-list", error.message);
+        res.status(500).json({ success: false, error: "Could not load barang masuk" });
+      }
+    },
+  );
 
   /** Full logistics barang masuk detail for a receipt linked to this PO. */
   app.get(

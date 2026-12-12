@@ -415,6 +415,11 @@ export default {
     return response.data;
   },
 
+  async listPurchasingIncoming(orderId) {
+    const response = await api.get(`/purchasing/${orderId}/incoming`);
+    return response.data;
+  },
+
   async getPurchasingIncoming(orderId, docId) {
     const response = await api.get(
       `/purchasing/${orderId}/incoming/${encodeURIComponent(docId)}`,
