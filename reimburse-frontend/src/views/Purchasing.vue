@@ -85,6 +85,8 @@ const route = useRoute();
 const router = useRouter();
 const isDetailPage = computed(() => route.name === "PurchasingDetail");
 const isNewPage = computed(() => route.name === "PurchasingNew");
+const isEditPage = computed(() => route.name === "PurchasingEdit");
+const isFormPage = computed(() => isNewPage.value || isEditPage.value);
 const detailTab = computed(() => {
   const value = String(route.query.tab || "detail");
   return ["detail", "logistics", "gudang"].includes(value) ? value : "detail";
@@ -166,7 +168,7 @@ const filters = ref({
 const sortKey = ref("request_date");
 const sortDir = ref("desc");
 
-const showFormModal = ref(false);
+const editingPoCode = ref("");
 const linkedIncomingDocs = ref([]);
 const linkedIncomingLoading = ref(false);
 const linkedIncomingError = ref("");
@@ -417,7 +419,7 @@ const createChecklist = computed(() => {
   const rows = [
     { label: t("purchasingCategoryTop"), done: categoryReady.value },
   ];
-  if (isSuperadmin.value) {
+  if (isSuperadmin.value && isNewPage.value) {
     rows.push({
       label: t("filterCompany"),
       done: Boolean(companyFilter.value),
@@ -1045,14 +1047,8 @@ const applyFiltersFromModal = async () => {
   await load();
 };
 
-const addItemRow = () => {
-  const row = emptyItem();
-  if (supplierMode.value === "all") row.supplier = sharedSupplier.value;
-  form.value.items.push(row);
-};
-
 const removeItemRow = (index) => {
-  if (!isNewPage.value && form.value.items.length <= 1) return;
+  if (!isFormPage.value && form.value.items.length <= 1) return;
   form.value.items.splice(index, 1);
 };
 
@@ -1136,28 +1132,21 @@ async function prepareCreate() {
   formMode.value = "create";
   editingId.value = null;
   editingCategory.value = "";
+  editingPoCode.value = "";
   form.value = emptyForm();
   fieldErrors.value = {};
   existingReceivedProof.value = [];
   supplierMode.value = "all";
   sharedSupplier.value = "";
-  showFormModal.value = false;
   await loadColleagues();
   void loadSupplierSuggestions();
   void loadStockItems();
 }
 
-const openEdit = async (row) => {
-  if (row.status === "received") {
-    openDetail(row);
-    return;
-  }
-  formMode.value = "edit";
+function hydrateEditForm(row) {
   editingId.value = row.id;
   editingCategory.value = row.category || "";
-  await loadColleagues(
-    row.requestor_name || row.requestor_email || "",
-  );
+  editingPoCode.value = row.po_code || "";
   const isSelf = row.requestor_id === currentUser.value.id;
   let requestorKey = "";
   if (!isSelf) {
@@ -1205,17 +1194,67 @@ const openEdit = async (row) => {
     received_note: row.received_note || "",
     receivedProofFile: null,
   };
-  if (!form.value.items.length) form.value.items = [emptyItem()];
+  if (!form.value.items.length) form.value.items = [];
   setSupplierMode(
     new Set(namesOnForm()).size > 1 ? "item" : "all",
   );
   existingReceivedProof.value = row.received_proof_image
     ? [{ url: getImageUrl(row.received_proof_image) }]
     : [];
-  showFormModal.value = true;
   void loadSupplierSuggestions();
   void loadStockItems().then(hydrateStockInfo);
+}
+
+const openEdit = (row) => {
+  if (row.status === "received") {
+    openDetail(row);
+    return;
+  }
+  router.push({ name: "PurchasingEdit", params: { id: String(row.id) } });
 };
+
+async function prepareEdit(id) {
+  formMode.value = "edit";
+  fieldErrors.value = {};
+  editingId.value = id;
+  loading.value = true;
+  try {
+    await loadColleagues();
+    const response = await api.getPurchasingOrder(id);
+    if (!response.success || !response.order) {
+      throw new Error(response.error || t("failedToLoadPurchasing"));
+    }
+    const row = response.order;
+    if (row.status === "received") {
+      await router.replace({
+        name: "PurchasingDetail",
+        params: { id: String(id) },
+      });
+      return;
+    }
+    await loadColleagues(row.requestor_name || row.requestor_email || "");
+    hydrateEditForm(row);
+  } catch (error) {
+    showToast(
+      error.response?.data?.error || error.message || t("failedToLoadPurchasing"),
+      "error",
+    );
+    await router.replace({ name: "Purchasing" });
+  } finally {
+    loading.value = false;
+  }
+}
+
+function leaveFormPage() {
+  if (isEditPage.value && editingId.value) {
+    router.push({
+      name: "PurchasingDetail",
+      params: { id: String(editingId.value) },
+    });
+    return;
+  }
+  router.push({ name: "Purchasing" });
+}
 
 const initDetailItemStatuses = (row) => {
   detailItemStatuses.value = (row.items || []).map((item) => ({
@@ -1561,8 +1600,8 @@ const saveDetailStatus = async () => {
 };
 
 const closeForm = () => {
-  showFormModal.value = false;
   editingId.value = null;
+  editingPoCode.value = "";
   form.value = emptyForm();
 };
 
@@ -1599,10 +1638,10 @@ const save = async () => {
   }
   const firstKey = Object.keys(fieldErrors.value)[0];
   if (firstKey) {
-    if (!isNewPage.value) showToast(fieldErrors.value[firstKey], "error");
+    if (!isFormPage.value) showToast(fieldErrors.value[firstKey], "error");
     await nextTick();
     const itemMatch = firstKey.match(/^item-(\d+)-(name|qty|unit)$/);
-    if (isNewPage.value && itemMatch) {
+    if (isFormPage.value && itemMatch) {
       openEditItemDialog(Number(itemMatch[1]));
       return;
     }
@@ -1703,19 +1742,25 @@ const save = async () => {
           : t("purchasingCreated"),
         "success",
       );
-      if (isNewPage.value) {
-        const createdId = response.order?.id || response.request?.id;
-        if (createdId) {
+      if (isFormPage.value) {
+        const targetId =
+          formMode.value === "edit"
+            ? editingId.value
+            : response.order?.id || response.request?.id;
+        closeForm();
+        if (targetId) {
           await router.push({
             name: "PurchasingDetail",
-            params: { id: String(createdId) },
+            params: { id: String(targetId) },
           });
           return;
         }
+        await router.push({ name: "Purchasing" });
+        return;
       }
       closeForm();
       if (isDetailPage.value) await loadDetailPage(route.params.id);
-      else if (!isNewPage.value) await load();
+      else await load();
     }
   } catch (error) {
     showToast(
@@ -1786,6 +1831,10 @@ onMounted(async () => {
     await prepareCreate();
     return;
   }
+  if (isEditPage.value) {
+    await prepareEdit(route.params.id);
+    return;
+  }
   if (isDetailPage.value) {
     await loadDetailPage(route.params.id);
     return;
@@ -1797,6 +1846,7 @@ watch(
   () => route.params.id,
   (id) => {
     if (isDetailPage.value && id) void loadDetailPage(id);
+    if (isEditPage.value && id) void prepareEdit(id);
   },
 );
 
@@ -1805,6 +1855,7 @@ watch(
   (name, previous) => {
     if (!previous || name === previous) return;
     if (name === "PurchasingNew") void prepareCreate();
+    if (name === "PurchasingEdit" && route.params.id) void prepareEdit(route.params.id);
     if (name === "Purchasing") void load();
   },
 );
@@ -1812,41 +1863,50 @@ watch(
 
 <template>
   <AppShell>
-    <div v-if="isNewPage" class="mx-auto flex w-full max-w-6xl flex-col gap-5">
+    <div v-if="isFormPage" class="mx-auto flex w-full max-w-6xl flex-col gap-5">
       <header class="space-y-2">
         <Button
           variant="ghost"
           size="sm"
           class="-ml-2 h-8 px-2.5 text-neutral-600"
-          @click="router.push({ name: 'Purchasing' })"
+          @click="leaveFormPage"
         >
           <ArrowLeft class="h-4 w-4" />
           {{ t("navPurchasing") }}
         </Button>
         <div class="min-w-0">
           <h1 class="text-2xl font-semibold tracking-tight text-balance text-neutral-900">
-            {{ t("requestPurchasing") }}
+            {{ isEditPage ? t("editPurchasing") : t("requestPurchasing") }}
           </h1>
           <p class="mt-1 text-sm text-pretty text-neutral-500">
-            {{ t("purchasingNewHint") }}
+            {{ isEditPage ? t("purchasingEditHint") : t("purchasingNewHint") }}
           </p>
         </div>
       </header>
 
-      <p v-if="!canCreatePurchasing" class="text-sm text-neutral-600">
+      <p v-if="isNewPage && !canCreatePurchasing" class="text-sm text-neutral-600">
         {{ t("purchasingCreateDenied") }}
       </p>
 
-      <form v-else novalidate @submit.prevent="save">
+      <div
+        v-else-if="isEditPage && loading && !editingPoCode"
+        class="grid gap-4"
+        aria-busy="true"
+      >
+        <p class="sr-only" role="status">{{ t("loading") }}</p>
+        <DataSkeleton variant="cards" :rows="2" />
+      </div>
+
+      <form v-else-if="isEditPage || canCreatePurchasing" novalidate @submit.prevent="save">
         <FormLayout>
           <FormSection
             :step="1"
             :title="t('purchasingStepRequest')"
             :description="t('purchasingStepRequestHint')"
-            :done="categoryReady && (!isSuperadmin || Boolean(companyFilter))"
+            :done="categoryReady && (!isNewPage || !isSuperadmin || Boolean(companyFilter))"
           >
             <div class="grid gap-4 sm:grid-cols-2">
-              <Field v-if="isSuperadmin" data-field="company" :invalid="Boolean(fieldErrors.company)">
+              <Field v-if="isSuperadmin && isNewPage" data-field="company" :invalid="Boolean(fieldErrors.company)">
                 <FieldLabel>{{ t("filterCompany") }}</FieldLabel>
                 <Combobox
                   :model-value="companyFilter"
@@ -1870,6 +1930,10 @@ watch(
                 <Select
                   :model-value="form.category"
                   :items="categoryItems"
+                  :disabled="
+                    isEditPage &&
+                    ['office', 'production'].includes(editingCategory)
+                  "
                   @update:model-value="(v) => (form.category = v)"
                 >
                   <SelectTrigger class="h-11" :aria-invalid="fieldErrors.category ? 'true' : undefined">
@@ -1888,6 +1952,12 @@ watch(
                   </SelectContent>
                 </Select>
                 <FieldError v-if="fieldErrors.category">{{ fieldErrors.category }}</FieldError>
+                <p
+                  v-if="isEditPage && ['office', 'production'].includes(editingCategory)"
+                  class="text-xs text-neutral-500"
+                >
+                  {{ t("purchasingCategoryLocked") }}
+                </p>
               </Field>
               <Field>
                 <FieldLabel>{{ t("urgency") }}</FieldLabel>
@@ -2054,8 +2124,8 @@ watch(
 
           <template #aside>
             <FormSummary
-              :eyebrow="t('requestPurchasing')"
-              :title="t('poCodeAuto')"
+              :eyebrow="isEditPage ? t('editPurchasing') : t('requestPurchasing')"
+              :title="isEditPage ? editingPoCode || t('poCodeAuto') : t('poCodeAuto')"
               :rows="summaryRows"
               :checklist="createChecklist"
             >
@@ -2066,13 +2136,13 @@ watch(
                   :loading="saving || translating"
                   :disabled="stockPhotoBusy"
                 >
-                  {{ t("requestPurchasing") }}
+                  {{ isEditPage ? t("save") : t("requestPurchasing") }}
                 </Button>
                 <Button
                   type="button"
                   variant="outline"
                   class="w-full"
-                  @click="router.push({ name: 'Purchasing' })"
+                  @click="leaveFormPage"
                 >
                   {{ t("cancel") }}
                 </Button>
@@ -2082,7 +2152,7 @@ watch(
           <template #mobileBar>
             <div class="flex items-center justify-between gap-3">
               <p class="min-w-0 truncate font-mono text-sm font-semibold">
-                {{ t("poCodeAuto") }}
+                {{ isEditPage ? editingPoCode || t("poCodeAuto") : t("poCodeAuto") }}
               </p>
               <Button
                 type="submit"
@@ -2091,7 +2161,7 @@ watch(
                 :loading="saving || translating"
                 :disabled="stockPhotoBusy"
               >
-                {{ t("requestPurchasing") }}
+                {{ isEditPage ? t("save") : t("requestPurchasing") }}
               </Button>
             </div>
           </template>
@@ -2806,340 +2876,6 @@ watch(
         </Button>
         <Button class="h-11 w-full" @click="applyFiltersFromModal">
           {{ t("applyFilters") }}
-        </Button>
-      </template>
-    </Dialog>
-
-    <!-- Create / Edit PO -->
-    <Dialog
-      :open="showFormModal && formMode === 'edit'"
-      :title="t('editPurchasing')"
-      class="max-w-3xl"
-      actions-class="grid w-full grid-cols-2 gap-2"
-      @update:open="(v) => (v ? null : closeForm())"
-    >
-      <div class="space-y-5">
-        <div class="space-y-2">
-          <Label>
-            {{ t("purchasingCategoryTop") }}
-            <span class="text-red-600">*</span>
-          </Label>
-          <Select
-            :model-value="form.category"
-            :items="categoryItems"
-            :disabled="
-              formMode === 'edit' &&
-              ['office', 'production'].includes(editingCategory)
-            "
-            @update:model-value="(v) => (form.category = v)"
-          >
-            <SelectTrigger
-              class="h-11"
-              :aria-invalid="form.category ? undefined : 'true'"
-            >
-              <SelectValue :placeholder="t('purchasingCategoryPlaceholder')" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectItem
-                  v-for="opt in categoryItems"
-                  :key="opt.value"
-                  :value="opt.value"
-                >
-                  {{ opt.label }}
-                </SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          <p class="text-xs text-neutral-500">
-            {{
-              formMode === "edit" &&
-              ["office", "production"].includes(editingCategory)
-                ? t("purchasingCategoryLocked")
-                : t("purchasingCategoryHint")
-            }}
-          </p>
-        </div>
-
-        <div class="space-y-2">
-          <Label>{{ t("quotationNo") }}</Label>
-          <Input v-model="form.quotation_no" class="h-11" />
-        </div>
-
-        <div class="space-y-2">
-          <Label>{{ t("requestor") }}</Label>
-          <Combobox
-            :model-value="form.requestor_id"
-            :items="colleagueItems"
-            :placeholder="t('selectRequestor')"
-            :search-placeholder="t('searchRequestor')"
-            :empty-text="t('noRequestorResults')"
-            remote
-            :loading="colleaguesLoading"
-            @update:model-value="(v) => (form.requestor_id = v ?? '')"
-            @search="(q) => loadColleagues(q)"
-          />
-          <p class="text-xs text-neutral-500">{{ t("requestorHint") }}</p>
-        </div>
-
-        <div class="space-y-2">
-          <Label>{{ t("poNote") }}</Label>
-          <Input
-            v-model="form.note"
-            class="h-11"
-            :placeholder="t('poNotePlaceholder')"
-          />
-          <p class="text-xs text-neutral-500">{{ t("poNoteHint") }}</p>
-          <p class="text-xs text-neutral-500">{{ t("bilingualAutoHint") }}</p>
-        </div>
-
-        <div class="grid gap-4 sm:grid-cols-2">
-          <div class="space-y-2">
-            <Label>{{ t("urgency") }}</Label>
-            <Select
-              :model-value="form.urgency"
-              :items="urgencyItems"
-              @update:model-value="(v) => (form.urgency = v)"
-            >
-              <SelectTrigger class="h-11"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem
-                    v-for="item in urgencyItems"
-                    :key="item.value"
-                    :value="item.value"
-                  >
-                    {{ item.label }}
-                  </SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        <div class="space-y-3">
-          <div class="grid gap-4 sm:grid-cols-2">
-            <div class="space-y-2">
-              <Label>{{ t("supplierScope") }}</Label>
-              <Select
-                :model-value="supplierMode"
-                :items="supplierModeItems"
-                @update:model-value="setSupplierMode"
-              >
-                <SelectTrigger class="h-11">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem
-                      v-for="item in supplierModeItems"
-                      :key="item.value"
-                      :value="item.value"
-                    >
-                      {{ item.label }}
-                    </SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              <p class="text-xs text-neutral-500">{{ t("supplierScopeHint") }}</p>
-            </div>
-            <div v-if="supplierMode === 'all'" class="space-y-2">
-              <Label>{{ t("supplier") }}</Label>
-              <Combobox
-                :model-value="sharedSupplier || null"
-                :items="supplierItems"
-                :placeholder="t('supplierPlaceholder')"
-                :search-placeholder="t('supplierSearch')"
-                :empty-text="t('supplierEmpty')"
-                :loading="suppliersLoading"
-                show-clear
-                remote
-                creatable
-                @update:model-value="(v) => applySharedSupplier(v || '')"
-                @search="(q) => loadSupplierSuggestions(q)"
-              />
-              <p class="text-xs text-neutral-500">{{ t("supplierAllHint") }}</p>
-            </div>
-          </div>
-
-          <div class="flex items-center justify-between gap-2">
-            <Label class="mb-0">{{ t("items") }}</Label>
-            <Button
-              type="button"
-              variant="outline"
-              class="h-9 gap-1.5"
-              @click="addItemRow"
-            >
-              <Plus class="h-3.5 w-3.5" />
-              {{ t("addItem") }}
-            </Button>
-          </div>
-
-          <div
-            v-for="(item, index) in form.items"
-            :key="index"
-            class="space-y-3 rounded-xl border border-neutral-200 bg-neutral-50/50 p-4"
-          >
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-medium text-neutral-500">
-                #{{ index + 1 }}
-              </span>
-              <Button
-                v-if="form.items.length > 1"
-                type="button"
-                variant="ghost"
-                class="h-8 gap-1 px-2 text-red-600"
-                @click="removeItemRow(index)"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-                {{ t("removeItem") }}
-              </Button>
-            </div>
-
-            <div class="space-y-2">
-              <Label>{{ t("stockItemLabel") }}</Label>
-              <Combobox
-                :model-value="item.stock_sku || null"
-                :items="stockComboItems"
-                :placeholder="t('stockItemPlaceholder')"
-                :search-placeholder="t('stockItemSearch')"
-                :empty-text="t('stockItemEmpty')"
-                :loading="stockLoading"
-                :disabled="stockPhotoBusy"
-                show-clear
-                remote
-                @update:model-value="(v) => pickStockItem(item, v)"
-                @search="(q) => loadStockItems(q)"
-              />
-              <div
-                v-if="stockFor(item)"
-                :class="
-                  cn(
-                    'rounded-lg border px-3 py-2 text-xs leading-relaxed',
-                    stockLevelClass(stockFor(item)),
-                  )
-                "
-                role="status"
-              >
-                <div class="font-medium">
-                  {{ t("stockOnHand") }}:
-                  <span class="font-mono">{{ stockFor(item).stock }}</span>
-                  · {{ t("stockMinimum") }}:
-                  <span class="font-mono">{{ stockFor(item).min_stock }}</span>
-                </div>
-                <div>{{ stockLevelText(stockFor(item)) }}</div>
-              </div>
-              <p
-                v-else-if="!stockAvailable"
-                class="text-xs text-amber-700"
-              >
-                {{ t("stockItemUnavailable") }}
-              </p>
-              <p v-else class="text-xs text-neutral-500">
-                {{ t("stockItemHint") }}
-              </p>
-            </div>
-
-            <div class="space-y-2">
-              <Label>{{ t("itemName") }}</Label>
-              <textarea
-                v-model="item.item_name"
-                rows="2"
-                required
-                :class="
-                  cn(
-                    'w-full rounded-lg border border-neutral-200 bg-white px-3 py-2.5 text-base outline-none focus:ring-2 focus:ring-neutral-400',
-                  )
-                "
-              />
-            </div>
-
-            <div class="grid gap-3 sm:grid-cols-2">
-              <div class="space-y-2">
-                <Label>{{ t("quantity") }}</Label>
-                <Input
-                  v-model="item.quantity"
-                  type="number"
-                  min="0.01"
-                  step="any"
-                  class="h-11 font-mono"
-                  required
-                />
-              </div>
-              <div class="space-y-2">
-                <Label>{{ t("unit") }}</Label>
-                <Combobox
-                  :model-value="selectedUnit(item.unit)"
-                  :items="unitItems"
-                  :placeholder="t('selectUnit')"
-                  :search-placeholder="t('searchUnit')"
-                  :empty-text="t('noUnitResults')"
-                  @update:model-value="(v) => (item.unit = v)"
-                />
-                <p v-if="unitLoadFailed" class="text-xs text-red-600">{{ t("unitLoadFailed") }}</p>
-              </div>
-            </div>
-
-            <div v-if="supplierMode === 'item'" class="space-y-2">
-              <Label>{{ t("supplier") }}</Label>
-              <Combobox
-                :model-value="item.supplier || null"
-                :items="supplierItems"
-                :placeholder="t('supplierPlaceholder')"
-                :search-placeholder="t('supplierSearch')"
-                :empty-text="t('supplierEmpty')"
-                :loading="suppliersLoading"
-                show-clear
-                remote
-                creatable
-                @update:model-value="(v) => (item.supplier = v || '')"
-                @search="(q) => loadSupplierSuggestions(q)"
-              />
-              <p class="text-xs text-neutral-500">{{ t("supplierHint") }}</p>
-            </div>
-
-            <div class="space-y-2">
-              <Label>{{ t("specsNote") }}</Label>
-              <textarea
-                v-model="item.note"
-                rows="2"
-                :class="
-                  cn(
-                    'w-full rounded-lg border border-neutral-200 bg-white px-3 py-2.5 text-base outline-none focus:ring-2 focus:ring-neutral-400',
-                  )
-                "
-              />
-            </div>
-
-            <div class="space-y-2">
-              <Label>{{ t("purchasingPicture") }}</Label>
-              <UploadImage
-                v-model="item.pictureFile"
-                :existing-images="item.existingPicture"
-                @existing-removed="
-                  () => {
-                    item.existingPicture = [];
-                    item.picture = null;
-                  }
-                "
-              />
-            </div>
-          </div>
-          <p class="text-xs text-neutral-500">{{ t("bilingualAutoHint") }}</p>
-        </div>
-      </div>
-
-      <template #actions>
-        <Button variant="outline" class="h-11 w-full" @click="closeForm">
-          {{ t("cancel") }}
-        </Button>
-        <Button
-          class="h-11 w-full"
-          :loading="saving || translating"
-          :disabled="stockPhotoBusy"
-          @click="save"
-        >
-          {{ t("save") }}
         </Button>
       </template>
     </Dialog>
