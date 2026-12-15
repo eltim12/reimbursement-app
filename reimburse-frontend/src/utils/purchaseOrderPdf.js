@@ -1,5 +1,5 @@
 import { deliverPdf, getPdfMake } from "./pdfExport";
-import { splitBilingualSlash } from "./translator";
+import { splitStoredBilingual } from "./translator";
 import { PURCHASING_UNITS, resolveWarehouseUnit } from "./units";
 
 const NAVY = "#1B2A4A";
@@ -43,28 +43,12 @@ const CATEGORY = {
   production: ["Kebutuhan produksi", "生产需求"],
 };
 
-function isMostlyChinese(line) {
-  const chars = String(line || "").replace(/\s/g, "");
-  if (!chars) return false;
-  const chinese = (chars.match(/[\u4e00-\u9fa5]/g) || []).length;
-  return chinese / chars.length >= 0.4;
-}
-
 function linesOf(text) {
   const raw = String(text || "").trim();
   if (!raw) return { id: "", zh: "" };
-  const slash = splitBilingualSlash(raw);
-  if (slash) return slash;
-  const parts = raw
-    .split(/\n+/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (parts.length >= 2) {
-    const zh = parts.find((line) => isMostlyChinese(line));
-    const id = parts.find((line) => line !== zh && !isMostlyChinese(line));
-    if (zh && id) return { id, zh };
-  }
-  if (isMostlyChinese(raw)) return { id: "", zh: raw };
+  const stored = splitStoredBilingual(raw);
+  if (stored) return { id: stored.id, zh: stored.zh };
+  if (/[\u4e00-\u9fa5]/.test(raw)) return { id: "", zh: raw };
   return { id: raw, zh: "" };
 }
 

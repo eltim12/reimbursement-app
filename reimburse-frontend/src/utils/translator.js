@@ -14,12 +14,60 @@ function detectHasLatin(text) {
   return /[A-Za-z]/.test(text);
 }
 
-/** Line is mostly Chinese characters (used to pick ID vs ZH from bilingual stacks). */
-function isPrimarilyChinese(text) {
-  const chars = String(text || "").replace(/\s/g, "");
-  if (!chars) return false;
-  const chinese = (chars.match(/[\u4e00-\u9fa5]/g) || []).length;
-  return chinese / chars.length >= 0.4;
+function cjkCount(text) {
+  return (String(text || "").match(/[\u4e00-\u9fa5]/g) || []).length;
+}
+
+/**
+ * A product name often mixes Chinese with sizes ("10mm 透明 2050").
+ * Count characters instead of requiring the line to be mostly Chinese.
+ */
+function assignLanguages(first, second, newlineOrder) {
+  const left = cjkCount(first);
+  const right = cjkCount(second);
+  if (left === 0 && right === 0) return null;
+  if (left > right) return { zh: first, id: second };
+  if (right > left) return { id: first, zh: second };
+  // Both sides contain Chinese. Slash keeps Indonesian first; translated stacks keep Chinese first.
+  if (newlineOrder) return { zh: first, id: second };
+  return { id: first, zh: second };
+}
+
+/** Split a stored bilingual name into Indonesian and Chinese, whichever side they were saved on. */
+export function splitStoredBilingual(text) {
+  const value = String(text || "").trim();
+  if (!value) return null;
+
+  const lines = value
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length >= 2) {
+    const assigned = assignLanguages(lines[0], lines[1], true);
+    if (assigned) return assigned;
+  }
+
+  const slashIdx = value.indexOf(" / ");
+  if (slashIdx > 0) {
+    const left = value.slice(0, slashIdx).trim();
+    const right = value.slice(slashIdx + 3).trim();
+    if (left && right) {
+      const assigned = assignLanguages(left, right, false);
+      if (assigned) return assigned;
+    }
+  }
+
+  const pipeIdx = value.indexOf(" | ");
+  if (pipeIdx > 0) {
+    const left = value.slice(0, pipeIdx).trim();
+    const right = value.slice(pipeIdx + 3).trim();
+    if (left && right) {
+      const assigned = assignLanguages(left, right, false);
+      if (assigned) return assigned;
+    }
+  }
+
+  return null;
 }
 
 function cacheKey(text, sourceLang, targetLang) {
@@ -62,9 +110,9 @@ export function isAlreadyBilingual(text) {
 export function formatBilingualExportStack(text) {
   if (!text || text.trim() === "-" || text.trim() === "") return text;
 
-  const slashParts = splitBilingualSlash(text);
-  if (slashParts) {
-    return `${slashParts.id.toLowerCase()}\n${slashParts.zh}`;
+  const stored = splitStoredBilingual(text);
+  if (stored?.id && stored?.zh) {
+    return `${stored.id.toLowerCase()}\n${stored.zh}`;
   }
 
   if (isAlreadyBilingual(text)) {
@@ -87,38 +135,14 @@ export function formatBilingualExportStack(text) {
 
 /** Pick one language from bilingual text for locale-aware UI / exports. */
 export function pickLocaleFromBilingual(text, locale = "en") {
-  const slashParts = splitBilingualSlash(text);
-  if (slashParts) {
-    return locale === "zh" ? slashParts.zh : slashParts.id;
+  const stored = splitStoredBilingual(text);
+  if (stored) {
+    if (locale === "zh") return stored.zh || stored.id || null;
+    return stored.id || stored.zh || null;
   }
 
-  const lines = String(text || "")
-    .trim()
-    .split(/\n+/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-
-  if (lines.length >= 2) {
-    const chineseLine =
-      lines.find((line) => isPrimarilyChinese(line)) ||
-      lines.find((line) => detectIsChinese(line));
-    const latinLine =
-      lines.find((line) => !isPrimarilyChinese(line)) ||
-      lines.find((line) => detectHasLatin(line) && !detectIsChinese(line));
-
-    if (locale === "zh") {
-      return chineseLine || lines[0];
-    }
-    // ID / non-zh: prefer Indonesian (non-Chinese) line.
-    // Stored bilingual order from translateBilingualZhId is 中文 then Indonesia.
-    return latinLine || lines[lines.length - 1];
-  }
-
-  if (lines.length === 1) {
-    return lines[0];
-  }
-
-  return null;
+  const single = String(text || "").trim();
+  return single || null;
 }
 
 async function googleTranslate(text, sourceLang, targetLang) {
@@ -195,13 +219,11 @@ async function translateWithFallback(text, sourceLang, targetLang) {
  */
 export async function translateBilingualZhId(text) {
   if (!text || text.trim() === "-" || text.trim() === "") return text;
+  const stored = splitStoredBilingual(text);
+  if (stored?.id && stored?.zh) return `${stored.zh}\n${stored.id}`;
+
   if (isAlreadyBilingual(text)) {
     return text.trim().replace(/\n{2,}/g, "\n");
-  }
-
-  const slashParts = splitBilingualSlash(text);
-  if (slashParts) {
-    return `${slashParts.zh}\n${slashParts.id}`;
   }
 
   const source = text.trim();

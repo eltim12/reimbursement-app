@@ -891,6 +891,26 @@ const bilingualPair = (idText, zhText) => {
   return a || b;
 };
 
+/** Keep the warehouse's own Indonesian and Chinese names, Chinese line first. */
+const warehouseBilingualName = (idText, zhText) => {
+  const id = String(idText || "").trim();
+  const zh = String(zhText || "").trim();
+  if (id && zh && id.toLowerCase() !== zh.toLowerCase()) return `${zh}\n${id}`;
+  return id || zh;
+};
+
+const draftNameInLocale = computed(() => {
+  const name = itemDraft.value.item_name;
+  return pickLocaleFromBilingual(name, locale.value) || name;
+});
+
+const onDraftName = (value) => {
+  const shown = pickLocaleFromBilingual(itemDraft.value.item_name, locale.value)
+    || itemDraft.value.item_name;
+  if (value === shown) return;
+  itemDraft.value.item_name = value;
+};
+
 const stockName = (s) =>
   locale.value === "zh" ? s.name_zh || s.name_id : s.name_id;
 
@@ -960,7 +980,7 @@ const pickStockItem = async (item, sku) => {
   const found = stockCache.value[sku];
   if (!found) return;
   item.stock_sku = sku;
-  item.item_name = bilingualPair(found.name_id, found.name_zh);
+  item.item_name = warehouseBilingualName(found.name_id, found.name_zh);
   item.unit = resolveWarehouseUnit(found.unit, warehouseUnits.value)?.id
     || resolveWarehouseUnit(found.unit_zh, warehouseUnits.value)?.id
     || item.unit;
@@ -2226,9 +2246,10 @@ watch(
             <span class="text-red-600">*</span>
           </FieldLabel>
           <Textarea
-            v-model="itemDraft.item_name"
+            :model-value="draftNameInLocale"
             :rows="2"
             :invalid="Boolean(itemDialogErrors.name)"
+            @update:model-value="onDraftName"
           />
           <FieldError v-if="itemDialogErrors.name">{{ itemDialogErrors.name }}</FieldError>
         </Field>
