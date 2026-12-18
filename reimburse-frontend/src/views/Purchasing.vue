@@ -10,6 +10,7 @@ import {
   Eye,
   FileDown,
   ListFilter,
+  MoreHorizontal,
   Package,
   Pencil,
   Plus,
@@ -36,6 +37,11 @@ import Combobox from "@/components/ui/Combobox.vue";
 import DataSkeleton from "@/components/ui/DataSkeleton.vue";
 import DatePicker from "@/components/ui/DatePicker.vue";
 import Dialog from "@/components/ui/Dialog.vue";
+import DropdownMenu from "@/components/ui/DropdownMenu.vue";
+import DropdownMenuContent from "@/components/ui/DropdownMenuContent.vue";
+import DropdownMenuItem from "@/components/ui/DropdownMenuItem.vue";
+import DropdownMenuSeparator from "@/components/ui/DropdownMenuSeparator.vue";
+import DropdownMenuTrigger from "@/components/ui/DropdownMenuTrigger.vue";
 import Field from "@/components/ui/Field.vue";
 import FieldError from "@/components/ui/FieldError.vue";
 import FieldLabel from "@/components/ui/FieldLabel.vue";
@@ -77,7 +83,7 @@ import {
   warehouseUnitLabel,
 } from "@/utils/units";
 import { cn } from "@/lib/utils";
-import { formatLocaleDate } from "@/utils/formatters";
+import { formatLocaleDate, formatLocaleDateTime } from "@/utils/formatters";
 
 const { t, locale } = useI18n();
 const { showToast } = useToast();
@@ -495,7 +501,7 @@ const formatQtyUnit = (item) =>
 const detailPartyLine = (order) => {
   const parts = [];
   if (order?.requestor_name) parts.push(order.requestor_name);
-  if (order?.request_date) parts.push(formatLocaleDate(order.request_date, locale.value));
+  if (order?.request_date) parts.push(formatLocaleDateTime(order.request_date, locale.value));
   return parts.join(" · ");
 };
 
@@ -579,6 +585,26 @@ const itemsPreview = (order) => {
   const names = items.slice(0, 2).map((i) => displayLocalized(i.item_name));
   const more = items.length > 2 ? ` +${items.length - 2}` : "";
   return `${names.join(" · ")}${more}`;
+};
+
+const requestDateOnly = (value) => {
+  const raw = String(value || "");
+  const day = raw.slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(day)) return formatLocaleDate(day, locale.value);
+  return formatLocaleDate(value, locale.value);
+};
+
+const urgencyRowClass = (urgency) => {
+  switch (urgency) {
+    case "high":
+      return "bg-red-50 hover:bg-red-100";
+    case "medium":
+      return "bg-amber-50 hover:bg-amber-100";
+    case "low":
+      return "bg-green-50 hover:bg-green-100";
+    default:
+      return "bg-white hover:bg-neutral-50";
+  }
 };
 
 const urgencyBadgeClass = (urgency) => {
@@ -1560,18 +1586,22 @@ const onStatusModalOpen = (open) => {
 
 const decideOpen = ref(false);
 const decideStatus = ref("");
+const decideTarget = ref(null);
 const deciding = ref(false);
 
-function openDecision(status) {
+function openDecision(status, row) {
+  const target = row || detailItem.value;
+  if (!target || !canDecidePurchase.value || target.status !== "pending") return;
+  decideTarget.value = target;
   decideStatus.value = status;
   decideOpen.value = true;
 }
 
 async function confirmDecision() {
-  if (!detailItem.value || !canDecidePurchase.value || deciding.value) return;
+  if (!decideTarget.value || !canDecidePurchase.value || deciding.value) return;
   try {
     deciding.value = true;
-    const response = await api.updatePurchasing(detailItem.value.id, {
+    const response = await api.updatePurchasing(decideTarget.value.id, {
       statusScope: "order",
       status: decideStatus.value,
     });
@@ -1580,7 +1610,8 @@ async function confirmDecision() {
       decideStatus.value === "approved" ? t("purchaseApproved") : t("purchaseRejected"),
     );
     decideOpen.value = false;
-    await loadDetailPage(detailItem.value.id);
+    if (isDetailPage.value) await loadDetailPage(decideTarget.value.id);
+    else await load();
   } catch (error) {
     showToast(error.response?.data?.error || t("failedToUpdateStatus"), "error");
   } finally {
@@ -2406,7 +2437,7 @@ watch(
       </template>
     </Dialog>
 
-    <div v-if="!isDetailPage && !isNewPage" class="space-y-6">
+    <div v-if="!isDetailPage && !isFormPage" class="space-y-6">
       <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 class="text-2xl font-semibold tracking-tight text-neutral-900">
@@ -2577,7 +2608,8 @@ watch(
             <div
               v-for="row in sortedRows"
               :key="row.id"
-              class="flex w-full flex-col gap-3 rounded-xl border border-neutral-200 bg-white p-4 text-left transition-[transform,background-color] duration-150 ease-out active:scale-[0.99] active:bg-neutral-50"
+              class="flex w-full flex-col gap-3 rounded-xl border border-neutral-200 p-4 text-left transition-[transform,background-color] duration-150 ease-out active:scale-[0.99]"
+              :class="urgencyRowClass(row.urgency)"
               role="button"
               tabindex="0"
               @click="openDetail(row)"
@@ -2591,15 +2623,13 @@ watch(
                   <p class="mt-0.5 line-clamp-2 text-sm text-neutral-600">
                     {{ orderNoteLabel(row) }}
                   </p>
+                  <p class="sr-only">{{ t("urgency") }}: {{ labelUrgency(row.urgency) }}</p>
                 </div>
                 <ChevronRight class="mt-0.5 h-4 w-4 shrink-0 text-neutral-400" />
               </div>
               <div class="flex flex-wrap gap-1.5">
                 <Badge :class="statusBadgeClass(row.status)">
                   {{ labelStatus(row.status) }}
-                </Badge>
-                <Badge :class="urgencyBadgeClass(row.urgency)">
-                  {{ labelUrgency(row.urgency) }}
                 </Badge>
               </div>
               <div class="space-y-1 text-sm">
@@ -2624,45 +2654,65 @@ watch(
                     {{ itemsPreview(row) }}
                   </p>
                 </div>
-                <p class="font-mono text-xs text-neutral-500">
-                  {{ row.request_date || "—" }}
+                <p class="text-xs tabular-nums text-neutral-500">
+                  {{ requestDateOnly(row.request_date) }}
                 </p>
               </div>
               <div
-                class="flex items-center justify-end gap-1 border-t border-neutral-100 pt-2"
+                class="flex flex-wrap items-center justify-end gap-1 border-t border-neutral-200/80 pt-2"
                 @click.stop
               >
                 <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-9 w-9"
-                  :aria-label="t('exportPDF')"
-                  :loading="exportingPoId === row.id"
-                  :disabled="exportingPoId !== null && exportingPoId !== row.id"
-                  @click="exportPo(row)"
+                  v-if="canDecidePurchase && row.status === 'pending'"
+                  size="sm"
+                  class="h-8"
+                  @click="openDecision('approved', row)"
                 >
-                  <FileDown v-if="exportingPoId !== row.id" class="h-4 w-4" />
+                  {{ t("approvePurchase") }}
                 </Button>
                 <Button
-                  v-if="canEditRow(row)"
-                  variant="ghost"
-                  size="icon"
-                  class="h-9 w-9"
-                  :aria-label="t('editPurchasing')"
-                  @click="openEdit(row)"
+                  v-if="canDecidePurchase && row.status === 'pending'"
+                  variant="outline"
+                  size="sm"
+                  class="h-8"
+                  @click="openDecision('rejected', row)"
                 >
-                  <Pencil class="h-4 w-4" />
+                  {{ t("rejectPurchase") }}
                 </Button>
-                <Button
-                  v-if="canEditRow(row)"
-                  variant="ghost"
-                  size="icon"
-                  class="h-9 w-9 text-red-600 hover:text-red-700"
-                  :aria-label="t('delete')"
-                  @click="askDelete(row)"
-                >
-                  <Trash2 class="h-4 w-4" />
-                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    class="h-9 w-9 text-neutral-700 hover:bg-neutral-100"
+                    :aria-label="t('moreActions')"
+                  >
+                    <MoreHorizontal class="h-4 w-4" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem @select="openDetail(row)">
+                      <Eye class="h-4 w-4" />
+                      {{ t("viewDetail") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      :disabled="exportingPoId !== null"
+                      @select="exportPo(row)"
+                    >
+                      <FileDown class="h-4 w-4" />
+                      {{ t("exportPDF") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem v-if="canEditRow(row)" @select="openEdit(row)">
+                      <Pencil class="h-4 w-4" />
+                      {{ t("editPurchasing") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator v-if="canEditRow(row)" />
+                    <DropdownMenuItem
+                      v-if="canEditRow(row)"
+                      variant="destructive"
+                      @select="askDelete(row)"
+                    >
+                      <Trash2 class="h-4 w-4" />
+                      {{ t("delete") }}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
             </div>
           </template>
@@ -2670,7 +2720,7 @@ watch(
 
         <!-- Desktop: table -->
         <div class="hidden overflow-x-auto md:block">
-          <table class="w-full min-w-[56rem] text-left text-sm">
+          <table class="w-full min-w-[52rem] text-left text-sm">
             <thead class="border-b border-neutral-100 bg-neutral-50/80 text-xs uppercase tracking-wide">
               <tr>
                 <th class="px-4 py-3">
@@ -2681,16 +2731,6 @@ watch(
                   >
                     {{ t("poCode") }}
                     <component :is="sortIcon('po_code')" class="h-3.5 w-3.5" />
-                  </button>
-                </th>
-                <th class="px-4 py-3">
-                  <button
-                    type="button"
-                    class="inline-flex items-center gap-1 font-medium text-neutral-500"
-                    @click="toggleSort('note')"
-                  >
-                    {{ t("poNote") }}
-                    <component :is="sortIcon('note')" class="h-3.5 w-3.5" />
                   </button>
                 </th>
                 <th class="px-4 py-3">
@@ -2717,23 +2757,12 @@ watch(
                   <button
                     type="button"
                     class="inline-flex items-center gap-1 font-medium text-neutral-500"
-                    @click="toggleSort('urgency')"
-                  >
-                    {{ t("urgency") }}
-                    <component :is="sortIcon('urgency')" class="h-3.5 w-3.5" />
-                  </button>
-                </th>
-                <th class="px-4 py-3">
-                  <button
-                    type="button"
-                    class="inline-flex items-center gap-1 font-medium text-neutral-500"
                     @click="toggleSort('status')"
                   >
                     {{ t("purchasingStatus") }}
                     <component :is="sortIcon('status')" class="h-3.5 w-3.5" />
                   </button>
                 </th>
-                <th class="px-4 py-3 font-medium text-neutral-500" />
                 <th class="px-4 py-3">
                   <button
                     type="button"
@@ -2744,16 +2773,19 @@ watch(
                     <component :is="sortIcon('request_date')" class="h-3.5 w-3.5" />
                   </button>
                 </th>
+                <th class="px-4 py-3">
+                  <span class="sr-only">{{ t("moreActions") }}</span>
+                </th>
               </tr>
             </thead>
             <tbody>
               <tr v-if="loading">
-                <td colspan="8" class="p-0">
-                  <DataSkeleton variant="table" :rows="6" :cols="8" />
+                <td colspan="6" class="p-0">
+                  <DataSkeleton variant="table" :rows="6" :cols="6" />
                 </td>
               </tr>
               <tr v-else-if="sortedRows.length === 0">
-                <td colspan="8" class="px-4 py-12 text-center text-neutral-500">
+                <td colspan="6" class="px-4 py-12 text-center text-neutral-500">
                   <ShoppingCart class="mx-auto mb-2 h-8 w-8 text-neutral-300" />
                   {{ listFiltersActive ? t("noPurchasingFiltered") : t("noPurchasing") }}
                 </td>
@@ -2761,16 +2793,18 @@ watch(
               <tr
                 v-for="row in sortedRows"
                 :key="row.id"
-                class="cursor-pointer border-b border-neutral-100 last:border-0 hover:bg-neutral-50"
+                class="cursor-pointer border-b border-neutral-100 last:border-0"
+                :class="urgencyRowClass(row.urgency)"
                 @click="openDetail(row)"
               >
-                <td class="whitespace-nowrap px-4 py-3 font-mono font-medium text-neutral-900">
-                  {{ row.po_code }}
-                </td>
-                <td class="max-w-[14rem] px-4 py-3">
-                  <div class="line-clamp-2 text-neutral-800">
+                <td class="allow-wrap max-w-[16rem] px-4 py-3">
+                  <div class="font-mono font-medium text-neutral-900">
+                    {{ row.po_code }}
+                  </div>
+                  <div class="mt-0.5 line-clamp-2 text-neutral-600">
                     {{ orderNoteLabel(row) }}
                   </div>
+                  <span class="sr-only">{{ t("urgency") }}: {{ labelUrgency(row.urgency) }}</span>
                 </td>
                 <td class="px-4 py-3">
                   <div class="font-medium">{{ row.requestor_name || "—" }}</div>
@@ -2778,7 +2812,7 @@ watch(
                     {{ row.requestor_email }}
                   </div>
                 </td>
-                <td class="max-w-[16rem] px-4 py-3">
+                <td class="allow-wrap max-w-[16rem] px-4 py-3">
                   <div class="text-xs text-neutral-500">
                     {{ itemCountLabel(row.item_count || row.items?.length || 0) }}
                   </div>
@@ -2787,61 +2821,67 @@ watch(
                   </div>
                 </td>
                 <td class="whitespace-nowrap px-4 py-3">
-                  <Badge :class="urgencyBadgeClass(row.urgency)">
-                    {{ labelUrgency(row.urgency) }}
-                  </Badge>
-                </td>
-                <td class="whitespace-nowrap px-4 py-3">
                   <Badge :class="statusBadgeClass(row.status)">
                     {{ labelStatus(row.status) }}
                   </Badge>
                 </td>
+                <td class="whitespace-nowrap px-4 py-3 tabular-nums text-neutral-600">
+                  {{ requestDateOnly(row.request_date) }}
+                </td>
                 <td class="px-4 py-3" @click.stop>
                   <div class="flex items-center justify-end gap-1">
                     <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-9 w-9"
-                      :aria-label="t('exportPDF')"
-                      :loading="exportingPoId === row.id"
-                      :disabled="exportingPoId !== null && exportingPoId !== row.id"
-                      @click="exportPo(row)"
+                      v-if="canDecidePurchase && row.status === 'pending'"
+                      size="sm"
+                      class="h-8"
+                      @click="openDecision('approved', row)"
                     >
-                      <FileDown v-if="exportingPoId !== row.id" class="h-4 w-4" />
+                      {{ t("approvePurchase") }}
                     </Button>
                     <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-9 w-9"
-                      :aria-label="t('viewDetail')"
-                      @click="openDetail(row)"
+                      v-if="canDecidePurchase && row.status === 'pending'"
+                      variant="outline"
+                      size="sm"
+                      class="h-8"
+                      @click="openDecision('rejected', row)"
                     >
-                      <Eye class="h-4 w-4" />
+                      {{ t("rejectPurchase") }}
                     </Button>
-                    <Button
-                      v-if="canEditRow(row)"
-                      variant="ghost"
-                      size="icon"
-                      class="h-9 w-9"
-                      :aria-label="t('editPurchasing')"
-                      @click="openEdit(row)"
-                    >
-                      <Pencil class="h-4 w-4" />
-                    </Button>
-                    <Button
-                      v-if="canEditRow(row)"
-                      variant="ghost"
-                      size="icon"
-                      class="h-9 w-9 text-red-600 hover:text-red-700"
-                      :aria-label="t('delete')"
-                      @click="askDelete(row)"
-                    >
-                      <Trash2 class="h-4 w-4" />
-                    </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        class="h-9 w-9 text-neutral-700 hover:bg-neutral-100"
+                        :aria-label="t('moreActions')"
+                      >
+                        <MoreHorizontal class="h-4 w-4" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem @select="openDetail(row)">
+                          <Eye class="h-4 w-4" />
+                          {{ t("viewDetail") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          :disabled="exportingPoId !== null"
+                          @select="exportPo(row)"
+                        >
+                          <FileDown class="h-4 w-4" />
+                          {{ t("exportPDF") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem v-if="canEditRow(row)" @select="openEdit(row)">
+                          <Pencil class="h-4 w-4" />
+                          {{ t("editPurchasing") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator v-if="canEditRow(row)" />
+                        <DropdownMenuItem
+                          v-if="canEditRow(row)"
+                          variant="destructive"
+                          @select="askDelete(row)"
+                        >
+                          <Trash2 class="h-4 w-4" />
+                          {{ t("delete") }}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </div>
-                </td>
-                <td class="whitespace-nowrap px-4 py-3 font-mono text-neutral-600">
-                  {{ row.request_date || "—" }}
                 </td>
               </tr>
             </tbody>
@@ -3094,7 +3134,7 @@ watch(
                   <span class="font-mono font-semibold tracking-tight">{{ detailItem.po_code }}</span>
                 </Fact>
                 <Fact :label="t('requestDate')">
-                  <span class="tabular-nums">{{ formatLocaleDate(detailItem.request_date, locale) }}</span>
+                  <span class="tabular-nums">{{ formatLocaleDateTime(detailItem.request_date, locale) }}</span>
                 </Fact>
                 <Fact :label="t('purchasingCategory')">
                   <Badge v-if="detailItem.category" variant="outline">
@@ -3824,7 +3864,11 @@ watch(
       :loading="deciding"
       @update:open="(v) => (decideOpen = v)"
       @confirm="confirmDecision"
-    />
+    >
+      <p v-if="decideTarget?.po_code" class="font-mono text-sm font-medium text-neutral-900">
+        {{ decideTarget.po_code }}
+      </p>
+    </ConfirmDialog>
 
     <ConfirmDialog
       :open="showDeleteModal"

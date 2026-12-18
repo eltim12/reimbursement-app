@@ -17,6 +17,16 @@ export function formatLocaleDate(value, locale = "en") {
   return new Intl.DateTimeFormat(tag, options).format(date);
 }
 
+// Calendar date plus clock time for the active UI language.
+export function formatLocaleDateTime(value, locale = "en") {
+  if (value == null || value === "") return "—";
+  const raw = String(value);
+  const match = raw.match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+  const dateLabel = formatLocaleDate(match ? match[1] : value, locale);
+  if (!match?.[2]) return dateLabel;
+  return `${dateLabel}, ${match[2]}:${match[3]}`;
+}
+
 // Format currency (IDR or RMB)
 export function formatCurrency(amount, currency = "IDR") {
   // if (amount === 0) return 'FREE'
