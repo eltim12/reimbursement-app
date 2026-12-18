@@ -7,6 +7,7 @@ import Categories from "../views/Categories.vue";
 import Analytics from "../views/Analytics.vue";
 import Companies from "../views/Companies.vue";
 import Purchasing from "../views/Purchasing.vue";
+import PurchasingApprovals from "../views/PurchasingApprovals.vue";
 import Suppliers from "../views/Suppliers.vue";
 import Login from "../views/Login.vue";
 import Sso from "../views/Sso.vue";
@@ -59,6 +60,12 @@ const routes = [
     name: "PurchasingNew",
     component: Purchasing,
     meta: { requiresAuth: true, requiresPurchasing: true },
+  },
+  {
+    path: "/purchasing/approvals",
+    name: "PurchasingApprovals",
+    component: PurchasingApprovals,
+    meta: { requiresAuth: true, requiresPurchasing: true, requiresPurchaseAdmin: true },
   },
   {
     path: "/purchasing/:id/edit",
@@ -201,6 +208,26 @@ router.beforeEach(async (to, from, next) => {
   if (to.meta.requiresPurchasing && !canAccessPurchasing) {
     next("/");
     return;
+  }
+
+  const isPurchaseAdmin = isSuperadmin || user.role === "admin";
+  if (to.meta.requiresPurchaseAdmin && !isPurchaseAdmin) {
+    next("/purchasing");
+    return;
+  }
+
+  if (user.role === "requestor") {
+    const allowed = new Set([
+      "Purchasing",
+      "PurchasingNew",
+      "PurchasingEdit",
+      "PurchasingDetail",
+      "Profile",
+    ]);
+    if (to.meta.requiresAuth && !allowed.has(to.name)) {
+      next({ name: "Purchasing" });
+      return;
+    }
   }
 
   next();

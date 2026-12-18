@@ -33,6 +33,11 @@ const props = defineProps({
   loading: Boolean,
   /** Let the typed text become the value when it is not already in the list. */
   creatable: Boolean,
+  /** Prefix for the create row, shown as "prefix: typed". */
+  createLabel: {
+    type: String,
+    default: "",
+  },
 });
 
 const emit = defineEmits(["update:modelValue", "search"]);
@@ -70,7 +75,8 @@ const visibleItems = computed(() => {
     (item) => String(item.label || item.value || "").trim().toLowerCase() === typed.toLowerCase(),
   );
   if (known) return items;
-  return [{ value: typed, label: typed, created: true }, ...items];
+  const label = props.createLabel ? `${props.createLabel}: ${typed}` : typed;
+  return [{ value: typed, label, created: true }, ...items];
 });
 
 const emitSearch = (value) => {
@@ -234,8 +240,16 @@ onUnmounted(() => {
             />
             <span class="min-w-0 flex-1 leading-snug">
               {{ item.label }}
-              <span v-if="item.description" class="mt-0.5 block text-xs text-neutral-500">
-                {{ item.description }}
+              <span
+                v-if="item.sku || item.stockText || item.description"
+                class="mt-0.5 block text-xs text-neutral-500"
+              >
+                <template v-if="item.sku || item.stockText">
+                  <span v-if="item.sku" class="font-mono">{{ item.sku }}</span>
+                  <template v-if="item.sku && item.stockText"> · </template>
+                  <span v-if="item.stockText" class="tabular-nums">{{ item.stockText }}</span>
+                </template>
+                <template v-else>{{ item.description }}</template>
               </span>
             </span>
           </button>

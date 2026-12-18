@@ -55,6 +55,7 @@ const roleItems = computed(() => [
   { label: t("roleManagement"), value: "management" },
   { label: t("roleFinance"), value: "finance" },
   { label: t("roleStakeholder"), value: "stakeholder" },
+  { label: t("roleRequestor"), value: "requestor" },
 ]);
 
 const filteredUsers = computed(() => {

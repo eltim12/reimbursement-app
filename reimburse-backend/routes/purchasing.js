@@ -38,8 +38,13 @@ module.exports = function registerPurchasingRoutes({
   const URGENCIES = ["low", "medium", "high"];
   const CATEGORIES = ["office", "production"];
 
+  const isPurchaseRequestor = (user) => user?.role === "requestor";
+
+  const canDecidePurchase = (user) =>
+    isSuperadmin(user) || user?.role === "admin";
+
   const canFullEditPurchasing = (user) => {
-    if (isStakeholder(user)) return false;
+    if (isStakeholder(user) || isPurchaseRequestor(user)) return false;
     if (isSuperadmin(user)) return true;
     if (!user?.company_id) return false;
     if (isFinance(user) || isManagement(user) || user?.role === "admin") {
@@ -703,9 +708,13 @@ module.exports = function registerPurchasingRoutes({
             params.push(status);
           }
         }
-        if (requestorId) {
+        if (requestorId && !isPurchaseRequestor(req.user)) {
           where.push("o.requestor_id = ?");
           params.push(Number(requestorId));
+        }
+        if (isPurchaseRequestor(req.user)) {
+          where.push("(o.requestor_id = ? OR o.created_by_id = ?)");
+          params.push(req.user.id, req.user.id);
         }
         if (dateFrom) {
           where.push("DATE(o.request_date) >= ?");
@@ -794,6 +803,13 @@ module.exports = function registerPurchasingRoutes({
         ) {
           return res.status(403).json({ success: false, error: "Forbidden" });
         }
+        if (
+          isPurchaseRequestor(req.user) &&
+          order.requestor_id !== req.user.id &&
+          order.created_by_id !== req.user.id
+        ) {
+          return res.status(403).json({ success: false, error: "Forbidden" });
+        }
         res.json({
           success: true,
           order: workflow.present(await workflow.decorate(db, order), req.user),
@@ -861,7 +877,9 @@ module.exports = function registerPurchasingRoutes({
             .status(400)
             .json({ success: false, error: requestorResolved.error });
         }
-        const requestorId = requestorResolved;
+        const requestorId = isPurchaseRequestor(req.user)
+          ? req.user.id
+          : requestorResolved;
 
         const poCode = await generatePoCode(scope.companyId, category);
 
@@ -966,6 +984,7 @@ module.exports = function registerPurchasingRoutes({
           }
           requestorId = resolved;
         }
+        if (isPurchaseRequestor(req.user)) requestorId = req.user.id;
 
         const urgency = URGENCIES.includes(req.body.urgency)
           ? req.body.urgency
@@ -1063,6 +1082,16 @@ module.exports = function registerPurchasingRoutes({
                 .status(400)
                 .json({ success: false, error: "Invalid status" });
             }
+            if (
+              (req.body.status === "approved" || req.body.status === "rejected") &&
+              req.body.status !== existing.status &&
+              !canDecidePurchase(req.user)
+            ) {
+              return res.status(403).json({
+                success: false,
+                error: "Only an admin can approve or reject a purchase request",
+              });
+            }
 
             if (req.body.received_proof_image !== undefined) {
               received_proof_image = req.body.received_proof_image
@@ -1116,6 +1145,17 @@ module.exports = function registerPurchasingRoutes({
                 return res.status(400).json({
                   success: false,
                   error: `Invalid status for item ${itemId}`,
+                });
+              }
+              const prevItem = existing.items.find((item) => item.id === itemId);
+              if (
+                (row.status === "approved" || row.status === "rejected") &&
+                row.status !== prevItem?.status &&
+                !canDecidePurchase(req.user)
+              ) {
+                return res.status(403).json({
+                  success: false,
+                  error: "Only an admin can approve or reject a purchase request",
                 });
               }
               const proof = row.received_proof_image

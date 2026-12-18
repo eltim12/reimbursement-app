@@ -114,9 +114,13 @@ const isSuperadmin = computed(() => currentUser.value.role === "superadmin");
 const isStakeholder = computed(
   () => currentUser.value.role === "stakeholder",
 );
+const isRequestor = computed(() => currentUser.value.role === "requestor");
+const canDecidePurchase = computed(
+  () => isSuperadmin.value || currentUser.value.role === "admin",
+);
 const canFullEdit = computed(() => {
   const u = currentUser.value;
-  if (u.role === "stakeholder") return false;
+  if (u.role === "stakeholder" || u.role === "requestor") return false;
   if (u.role === "superadmin") return true;
   if (
     u.role === "finance" ||
@@ -639,17 +643,28 @@ const orderStatusChoices = computed(() => {
   const linked = (detailItem.value?.items || []).some(
     (item) => Number(item.workflow_linked) === 1 && item.fulfillment_type !== "service",
   );
-  return linked
+  const base = linked
     ? itemStatusItems.value.filter((item) => item.value !== "received")
     : itemStatusItems.value;
+  return statusChoicesFor(base, detailStatus.value);
 });
 
 const choicesForItem = (row) => {
-  if (Number(row?.workflow_linked) === 1 && row?.fulfillment_type !== "service") {
-    return itemStatusItems.value.filter((item) => item.value !== "received");
-  }
-  return itemStatusItems.value;
+  const base =
+    Number(row?.workflow_linked) === 1 && row?.fulfillment_type !== "service"
+      ? itemStatusItems.value.filter((item) => item.value !== "received")
+      : itemStatusItems.value;
+  return statusChoicesFor(base, row?.status);
 };
+
+const DECISION_STATUSES = new Set(["approved", "rejected"]);
+
+function statusChoicesFor(items, current) {
+  if (canDecidePurchase.value) return items;
+  return items.filter(
+    (item) => !DECISION_STATUSES.has(item.value) || item.value === current,
+  );
+}
 
 const workflowLabel = (value) => {
   const keys = {
@@ -904,18 +919,8 @@ const draftNameInLocale = computed(() => {
   return pickLocaleFromBilingual(name, locale.value) || name;
 });
 
-const onDraftName = (value) => {
-  const shown = pickLocaleFromBilingual(itemDraft.value.item_name, locale.value)
-    || itemDraft.value.item_name;
-  if (value === shown) return;
-  itemDraft.value.item_name = value;
-};
-
 const stockName = (s) =>
   locale.value === "zh" ? s.name_zh || s.name_id : s.name_id;
-
-const stockLabel = (s) =>
-  `${s.sku} · ${stockName(s)} · ${t("stockOnHand")} ${s.stock}/${s.min_stock}`;
 
 const stockComboItems = computed(() => {
   const seen = new Set();
@@ -923,7 +928,12 @@ const stockComboItems = computed(() => {
   const add = (s) => {
     if (!s || seen.has(s.sku)) return;
     seen.add(s.sku);
-    list.push({ value: s.sku, label: stockLabel(s) });
+    list.push({
+      value: s.sku,
+      label: stockName(s),
+      sku: s.sku,
+      stockText: `${t("stockOnHand")} ${s.stock} · min ${s.min_stock}`,
+    });
   };
   for (const row of form.value.items) {
     if (row.stock_sku) add(stockCache.value[row.stock_sku]);
@@ -968,6 +978,33 @@ const loadStockItems = async (search = "") => {
     stockOptions.value = [];
   } finally {
     stockLoading.value = false;
+  }
+};
+
+const itemNameComboValue = computed(() => {
+  if (itemDraft.value.stock_sku) return itemDraft.value.stock_sku;
+  const name = String(draftNameInLocale.value || "").trim();
+  return name || null;
+});
+
+/** Warehouse hit keeps the SKU. Any other value is a new item name. */
+const onItemNamePick = async (value) => {
+  if (!value) {
+    itemDraft.value.stock_sku = "";
+    itemDraft.value.item_name = "";
+    return;
+  }
+  if (stockCache.value[value]) {
+    await pickStockItem(itemDraft.value, value);
+    return;
+  }
+  const hadSku = Boolean(itemDraft.value.stock_sku);
+  itemDraft.value.stock_sku = "";
+  itemDraft.value.item_name = value;
+  if (hadSku) {
+    itemDraft.value.picture = null;
+    itemDraft.value.pictureFile = null;
+    itemDraft.value.existingPicture = [];
   }
 };
 
@@ -1245,7 +1282,7 @@ async function prepareEdit(id) {
       throw new Error(response.error || t("failedToLoadPurchasing"));
     }
     const row = response.order;
-    if (row.status === "received") {
+    if (row.status === "received" || (isRequestor.value && row.status !== "pending")) {
       await router.replace({
         name: "PurchasingDetail",
         params: { id: String(id) },
@@ -1520,6 +1557,36 @@ const backFromStatusEdit = () => {
 const onStatusModalOpen = (open) => {
   showStatusModal.value = open;
 };
+
+const decideOpen = ref(false);
+const decideStatus = ref("");
+const deciding = ref(false);
+
+function openDecision(status) {
+  decideStatus.value = status;
+  decideOpen.value = true;
+}
+
+async function confirmDecision() {
+  if (!detailItem.value || !canDecidePurchase.value || deciding.value) return;
+  try {
+    deciding.value = true;
+    const response = await api.updatePurchasing(detailItem.value.id, {
+      statusScope: "order",
+      status: decideStatus.value,
+    });
+    if (!response.success) throw new Error("save");
+    showToast(
+      decideStatus.value === "approved" ? t("purchaseApproved") : t("purchaseRejected"),
+    );
+    decideOpen.value = false;
+    await loadDetailPage(detailItem.value.id);
+  } catch (error) {
+    showToast(error.response?.data?.error || t("failedToUpdateStatus"), "error");
+  } finally {
+    deciding.value = false;
+  }
+}
 
 const saveDetailStatus = async () => {
   if (!detailItem.value || !canFullEdit.value) return;
@@ -2002,7 +2069,7 @@ watch(
                   </SelectContent>
                 </Select>
               </Field>
-              <Field>
+              <Field v-if="!isRequestor">
                 <FieldLabel>{{ t("requestor") }}</FieldLabel>
                 <Combobox
                   :model-value="form.requestor_id"
@@ -2199,22 +2266,25 @@ watch(
       @update:open="(v) => (itemDialogOpen = v)"
     >
       <div class="grid gap-4">
-        <Field>
+        <Field :invalid="Boolean(itemDialogErrors.name)">
           <FieldLabel>
-            {{ t("stockItemLabel") }}
-            <span class="text-neutral-400">({{ t("optional").toLowerCase() }})</span>
+            {{ t("itemName") }}
+            <span class="text-red-600">*</span>
           </FieldLabel>
           <Combobox
-            :model-value="itemDraft.stock_sku || null"
+            :model-value="itemNameComboValue"
             :items="stockComboItems"
-            :placeholder="t('stockItemPlaceholder')"
+            :placeholder="t('itemNamePlaceholder')"
             :search-placeholder="t('stockItemSearch')"
             :empty-text="t('stockItemEmpty')"
+            :create-label="t('stockItemNew')"
             :loading="stockLoading"
             :disabled="stockPhotoBusy"
+            :invalid="Boolean(itemDialogErrors.name)"
             show-clear
             remote
-            @update:model-value="(v) => pickStockItem(itemDraft, v)"
+            creatable
+            @update:model-value="(v) => onItemNamePick(v)"
             @search="(q) => loadStockItems(q)"
           />
           <div
@@ -2227,6 +2297,7 @@ watch(
             "
             role="status"
           >
+            <div class="font-mono">{{ stockFor(itemDraft).sku }}</div>
             <div class="font-medium">
               {{ t("stockOnHand") }}:
               <span class="font-mono tabular-nums">{{ stockFor(itemDraft).stock }}</span>
@@ -2235,22 +2306,15 @@ watch(
             </div>
             <div>{{ stockLevelText(stockFor(itemDraft)) }}</div>
           </div>
+          <p
+            v-else-if="String(itemDraft.item_name || '').trim()"
+            class="text-xs text-neutral-500"
+          >
+            {{ t("stockItemNewHint") }}
+          </p>
           <p v-else-if="!stockAvailable" class="text-xs text-amber-700">
             {{ t("stockItemUnavailable") }}
           </p>
-          <p v-else class="text-xs text-neutral-500">{{ t("stockItemHint") }}</p>
-        </Field>
-        <Field :invalid="Boolean(itemDialogErrors.name)">
-          <FieldLabel>
-            {{ t("itemName") }}
-            <span class="text-red-600">*</span>
-          </FieldLabel>
-          <Textarea
-            :model-value="draftNameInLocale"
-            :rows="2"
-            :invalid="Boolean(itemDialogErrors.name)"
-            @update:model-value="onDraftName"
-          />
           <FieldError v-if="itemDialogErrors.name">{{ itemDialogErrors.name }}</FieldError>
         </Field>
         <div class="grid gap-4 sm:grid-cols-2">
@@ -2867,8 +2931,8 @@ watch(
             </SelectContent>
           </Select>
         </div>
-        <div class="space-y-2">
-          <Label>{{ t("filterRequestor") }}</Label>
+          <div v-if="!isRequestor" class="space-y-2">
+            <Label>{{ t("filterRequestor") }}</Label>
           <Combobox
             :model-value="filters.requestorId"
             :items="filterRequestorItems"
@@ -2941,6 +3005,23 @@ watch(
             </p>
           </div>
           <div v-if="detailItem" class="flex shrink-0 flex-wrap items-center gap-2">
+            <Button
+              v-if="canDecidePurchase && detailItem.status === 'pending'"
+              size="sm"
+              class="h-8"
+              @click="openDecision('approved')"
+            >
+              {{ t("approvePurchase") }}
+            </Button>
+            <Button
+              v-if="canDecidePurchase && detailItem.status === 'pending'"
+              variant="outline"
+              size="sm"
+              class="h-8"
+              @click="openDecision('rejected')"
+            >
+              {{ t("rejectPurchase") }}
+            </Button>
             <Button
               v-if="canManageStatus && detailItem.status !== 'received'"
               size="sm"
@@ -3733,6 +3814,17 @@ watch(
         </Button>
       </template>
     </Dialog>
+
+    <ConfirmDialog
+      :open="decideOpen"
+      :title="decideStatus === 'rejected' ? t('rejectPurchaseTitle') : t('approvePurchaseTitle')"
+      :description="decideStatus === 'rejected' ? t('rejectPurchaseBody') : t('approvePurchaseBody')"
+      :confirm-label="decideStatus === 'rejected' ? t('rejectPurchase') : t('approvePurchase')"
+      :confirm-variant="decideStatus === 'rejected' ? 'destructive' : 'default'"
+      :loading="deciding"
+      @update:open="(v) => (decideOpen = v)"
+      @confirm="confirmDecision"
+    />
 
     <ConfirmDialog
       :open="showDeleteModal"

@@ -22,6 +22,10 @@ const props = defineProps({
     type: String,
     default: "",
   },
+  confirmVariant: {
+    type: String,
+    default: "destructive",
+  },
   loading: Boolean,
 });
 
@@ -68,7 +72,7 @@ const onConfirm = () => {
         {{ cancelLabel || t("cancel") }}
       </Button>
       <Button
-        variant="destructive"
+        :variant="confirmVariant"
         type="button"
         class="h-11 w-full"
         :loading="loading"

@@ -303,6 +303,7 @@ const ALLOWED_ROLES = [
   "management",
   "finance",
   "stakeholder",
+  "requestor",
 ];
 const isSuperadmin = (user) => user?.role === "superadmin";
 const isManagement = (user) => user?.role === "management";
@@ -384,10 +385,21 @@ const requireCompanyUser = (req, res, next) => {
       .status(403)
       .json({ success: false, error: "Company membership required" });
   }
+  if (req.user.role === "requestor") {
+    const path = String(req.originalUrl || "").split("?")[0];
+    const allowed =
+      path.startsWith("/api/purchasing") || path === "/api/upload-image";
+    if (!allowed) {
+      return res.status(403).json({ success: false, error: "Forbidden" });
+    }
+  }
   next();
 };
 
 const requireAnalyticsAccess = (req, res, next) => {
+  if (req.user?.role === "requestor") {
+    return res.status(403).json({ success: false, error: "Forbidden" });
+  }
   if (isSuperadmin(req.user)) return next();
   if (!req.user.company_id) {
     return res
