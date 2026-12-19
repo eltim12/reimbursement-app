@@ -594,19 +594,6 @@ const requestDateOnly = (value) => {
   return formatLocaleDate(value, locale.value);
 };
 
-const urgencyRowClass = (urgency) => {
-  switch (urgency) {
-    case "high":
-      return "bg-red-50 hover:bg-red-100";
-    case "medium":
-      return "bg-amber-50 hover:bg-amber-100";
-    case "low":
-      return "bg-green-50 hover:bg-green-100";
-    default:
-      return "bg-white hover:bg-neutral-50";
-  }
-};
-
 const urgencyBadgeClass = (urgency) => {
   switch (urgency) {
     case "high":
@@ -2608,8 +2595,7 @@ watch(
             <div
               v-for="row in sortedRows"
               :key="row.id"
-              class="flex w-full flex-col gap-3 rounded-xl border border-neutral-200 p-4 text-left transition-[transform,background-color] duration-150 ease-out active:scale-[0.99]"
-              :class="urgencyRowClass(row.urgency)"
+              class="flex w-full flex-col gap-3 rounded-xl border border-neutral-200 bg-white p-4 text-left transition-[transform,background-color] duration-150 ease-out active:scale-[0.99] active:bg-neutral-50"
               role="button"
               tabindex="0"
               @click="openDetail(row)"
@@ -2623,13 +2609,15 @@ watch(
                   <p class="mt-0.5 line-clamp-2 text-sm text-neutral-600">
                     {{ orderNoteLabel(row) }}
                   </p>
-                  <p class="sr-only">{{ t("urgency") }}: {{ labelUrgency(row.urgency) }}</p>
                 </div>
                 <ChevronRight class="mt-0.5 h-4 w-4 shrink-0 text-neutral-400" />
               </div>
               <div class="flex flex-wrap gap-1.5">
                 <Badge :class="statusBadgeClass(row.status)">
                   {{ labelStatus(row.status) }}
+                </Badge>
+                <Badge :class="urgencyBadgeClass(row.urgency)">
+                  {{ labelUrgency(row.urgency) }}
                 </Badge>
               </div>
               <div class="space-y-1 text-sm">
@@ -2659,7 +2647,7 @@ watch(
                 </p>
               </div>
               <div
-                class="flex flex-wrap items-center justify-end gap-1 border-t border-neutral-200/80 pt-2"
+                class="flex flex-wrap items-center justify-end gap-1 border-t border-neutral-100 pt-2"
                 @click.stop
               >
                 <Button
@@ -2720,7 +2708,7 @@ watch(
 
         <!-- Desktop: table -->
         <div class="hidden overflow-x-auto md:block">
-          <table class="w-full min-w-[52rem] text-left text-sm">
+          <table class="w-full min-w-[56rem] text-left text-sm">
             <thead class="border-b border-neutral-100 bg-neutral-50/80 text-xs uppercase tracking-wide">
               <tr>
                 <th class="px-4 py-3">
@@ -2757,6 +2745,16 @@ watch(
                   <button
                     type="button"
                     class="inline-flex items-center gap-1 font-medium text-neutral-500"
+                    @click="toggleSort('urgency')"
+                  >
+                    {{ t("urgency") }}
+                    <component :is="sortIcon('urgency')" class="h-3.5 w-3.5" />
+                  </button>
+                </th>
+                <th class="px-4 py-3">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 font-medium text-neutral-500"
                     @click="toggleSort('status')"
                   >
                     {{ t("purchasingStatus") }}
@@ -2780,12 +2778,12 @@ watch(
             </thead>
             <tbody>
               <tr v-if="loading">
-                <td colspan="6" class="p-0">
-                  <DataSkeleton variant="table" :rows="6" :cols="6" />
+                <td colspan="7" class="p-0">
+                  <DataSkeleton variant="table" :rows="6" :cols="7" />
                 </td>
               </tr>
               <tr v-else-if="sortedRows.length === 0">
-                <td colspan="6" class="px-4 py-12 text-center text-neutral-500">
+                <td colspan="7" class="px-4 py-12 text-center text-neutral-500">
                   <ShoppingCart class="mx-auto mb-2 h-8 w-8 text-neutral-300" />
                   {{ listFiltersActive ? t("noPurchasingFiltered") : t("noPurchasing") }}
                 </td>
@@ -2793,8 +2791,7 @@ watch(
               <tr
                 v-for="row in sortedRows"
                 :key="row.id"
-                class="cursor-pointer border-b border-neutral-100 last:border-0"
-                :class="urgencyRowClass(row.urgency)"
+                class="cursor-pointer border-b border-neutral-100 last:border-0 hover:bg-neutral-50"
                 @click="openDetail(row)"
               >
                 <td class="allow-wrap max-w-[16rem] px-4 py-3">
@@ -2804,7 +2801,6 @@ watch(
                   <div class="mt-0.5 line-clamp-2 text-neutral-600">
                     {{ orderNoteLabel(row) }}
                   </div>
-                  <span class="sr-only">{{ t("urgency") }}: {{ labelUrgency(row.urgency) }}</span>
                 </td>
                 <td class="px-4 py-3">
                   <div class="font-medium">{{ row.requestor_name || "—" }}</div>
@@ -2819,6 +2815,11 @@ watch(
                   <div class="line-clamp-2 whitespace-pre-line font-medium">
                     {{ itemsPreview(row) }}
                   </div>
+                </td>
+                <td class="whitespace-nowrap px-4 py-3">
+                  <Badge :class="urgencyBadgeClass(row.urgency)">
+                    {{ labelUrgency(row.urgency) }}
+                  </Badge>
                 </td>
                 <td class="whitespace-nowrap px-4 py-3">
                   <Badge :class="statusBadgeClass(row.status)">
