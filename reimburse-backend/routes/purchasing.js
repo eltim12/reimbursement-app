@@ -7,6 +7,7 @@ const bcrypt = require("bcryptjs");
 const { searchPlatformUsers } = require("../utils/platformUsers");
 const { registerPurchaseWorkflow } = require("./purchaseWorkflow");
 const flow = require("../services/purchaseFlow");
+const purchaseList = require("../purchaseList");
 const {
   searchWarehouseCatalog,
   listWarehouseUnits,
@@ -746,6 +747,19 @@ module.exports = function registerPurchasingRoutes({
           params.push(q, q, q, q, q, q, q);
         }
 
+        const adminList = req.query.view === "review" || req.query.view === "all" || req.query.page != null;
+        const scopeWhere = [];
+        const scopeParams = [];
+        if (scope.companyId != null) {
+          scopeWhere.push("o.company_id = ?");
+          scopeParams.push(scope.companyId);
+        } else {
+          scopeWhere.push("c.purchasing_enabled = 1");
+        }
+        if (isPurchaseRequestor(req.user)) {
+          scopeWhere.push("(o.requestor_id = ? OR o.created_by_id = ?)");
+          scopeParams.push(req.user.id, req.user.id);
+        }
         const sql = `
           SELECT o.*,
                  r.name AS requestor_name,
@@ -757,25 +771,68 @@ module.exports = function registerPurchasingRoutes({
           LEFT JOIN users r ON r.id = o.requestor_id
           LEFT JOIN users cb ON cb.id = o.created_by_id
           LEFT JOIN companies c ON c.id = o.company_id
-          ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+          WHERE ${(adminList ? scopeWhere : where).join(" AND ")}
           ORDER BY o.request_date DESC, o.id DESC
         `;
 
-        const [rows] = await db.query(sql, params);
+        const [rows] = await db.query(sql, adminList ? scopeParams : params);
         const orders = [];
         for (const row of rows) {
           const items = await loadItems(row.id);
           const mapped = await workflow.decorate(db, mapOrder(row, items));
-          orders.push(workflow.present(mapped, req.user));
+          const presented = workflow.present(mapped, req.user);
+          presented.canReview = purchaseList.canReviewPurchase(req.user, presented, isSuperadmin);
+          orders.push(presented);
         }
+
+        if (!adminList) {
+          return res.json({
+            success: true,
+            companyId: scope.companyId,
+            canFullEdit: canFullEditPurchasing(req.user),
+            canCommercial: workflow.hasCommercial(req.user),
+            canDecide: canDecidePurchase(req.user),
+            orders,
+            requests: orders,
+          });
+        }
+
+        const reviewCount = orders.filter((order) => order.canReview).length;
+        const view = req.query.view === "all" ? "all" : canDecidePurchase(req.user) ? "review" : "all";
+        const filtered = purchaseList.filterPurchaseOrders(
+          orders,
+          {
+            view,
+            search,
+            category,
+            urgency,
+            status,
+            requestorId,
+            dateFrom,
+            dateTo,
+          },
+          req.user,
+          isSuperadmin,
+        );
+        const sorted = purchaseList.sortPurchaseOrders(filtered, req.query.sort, view);
+        const paged = req.query.page != null || req.query.pageSize != null
+          ? purchaseList.paginatePurchaseOrders(sorted, req.query.page, req.query.pageSize)
+          : { page: 1, pageSize: sorted.length || 20, total: sorted.length, pageCount: 1, orders: sorted };
 
         res.json({
           success: true,
           companyId: scope.companyId,
           canFullEdit: canFullEditPurchasing(req.user),
           canCommercial: workflow.hasCommercial(req.user),
-          orders,
-          requests: orders,
+          canDecide: canDecidePurchase(req.user),
+          view,
+          reviewCount,
+          total: paged.total,
+          page: paged.page,
+          pageSize: paged.pageSize,
+          pageCount: paged.pageCount,
+          orders: paged.orders,
+          requests: paged.orders,
         });
       } catch (error) {
         console.error("Error listing purchasing:", error);
@@ -1090,6 +1147,16 @@ module.exports = function registerPurchasingRoutes({
               return res.status(403).json({
                 success: false,
                 error: "Only an admin can approve or reject a purchase request",
+              });
+            }
+            if (
+              (req.body.status === "approved" || req.body.status === "rejected") &&
+              existing.status !== "pending"
+            ) {
+              return res.status(409).json({
+                success: false,
+                error: "This purchase request was already decided",
+                status: existing.status,
               });
             }
 

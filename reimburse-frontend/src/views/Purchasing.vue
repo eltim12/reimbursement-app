@@ -1508,6 +1508,20 @@ const openDetail = (row) => {
   router.push({ name: "PurchasingDetail", params: { id: row.id } });
 };
 
+const backFromDetail = () => {
+  if (route.query.from === "approvals") {
+    let query = {};
+    try {
+      query = JSON.parse(sessionStorage.getItem("whtb.purchaseApprovalsQuery") || "{}");
+    } catch {
+      query = {};
+    }
+    router.push({ name: "PurchasingApprovals", query });
+    return;
+  }
+  router.push({ name: "Purchasing" });
+};
+
 const loadDetailPage = async (id) => {
   if (!id) return;
   try {
@@ -1516,6 +1530,10 @@ const loadDetailPage = async (id) => {
     if (response.success && response.order) {
       canCommercial.value = !!response.canCommercial;
       applyDetail(response.order);
+      if (route.hash === "#items") {
+        await nextTick();
+        document.getElementById("items")?.scrollIntoView({ block: "start" });
+      }
     }
   } catch (error) {
     showToast(
@@ -1600,6 +1618,13 @@ async function confirmDecision() {
     if (isDetailPage.value) await loadDetailPage(decideTarget.value.id);
     else await load();
   } catch (error) {
+    if (error.response?.status === 409) {
+      showToast(t("purchaseAlreadyDecided"), "error");
+      decideOpen.value = false;
+      if (isDetailPage.value) await loadDetailPage(decideTarget.value.id);
+      else await load();
+      return;
+    }
     showToast(error.response?.data?.error || t("failedToUpdateStatus"), "error");
   } finally {
     deciding.value = false;
@@ -3015,10 +3040,10 @@ watch(
           variant="ghost"
           size="sm"
           class="-ml-2 h-8 px-2.5 text-neutral-600"
-          @click="router.push({ name: 'Purchasing' })"
+          @click="backFromDetail"
         >
           <ArrowLeft class="h-4 w-4" />
-          {{ t("navPurchasing") }}
+          {{ route.query.from === "approvals" ? t("navPurchaseApprovals") : t("navPurchasing") }}
         </Button>
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
@@ -3200,7 +3225,7 @@ watch(
           </Card>
         </div>
 
-        <Card>
+        <Card id="items">
           <CardHeader>
             <CardTitle class="flex flex-wrap items-center gap-2">
               {{ t("items") }}
