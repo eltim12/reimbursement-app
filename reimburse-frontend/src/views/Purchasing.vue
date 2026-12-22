@@ -2873,15 +2873,6 @@ watch(
                 class="flex flex-wrap items-center justify-end gap-1 border-t border-neutral-100 pt-2"
                 @click.stop
               >
-                <Button
-                  v-if="canReviewRow(row)"
-                  variant="outline"
-                  size="sm"
-                  class="h-8"
-                  @click="openDetail(row)"
-                >
-                  {{ t("reviewRequest") }}
-                </Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     class="h-9 w-9 text-neutral-700 hover:bg-neutral-100"
@@ -3056,15 +3047,6 @@ watch(
                 </td>
                 <td class="px-4 py-3" @click.stop>
                   <div class="flex items-center justify-end gap-1">
-                    <Button
-                      v-if="canReviewRow(row)"
-                      variant="outline"
-                      size="sm"
-                      class="h-8"
-                      @click="openDetail(row)"
-                    >
-                      {{ t("reviewRequest") }}
-                    </Button>
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         class="h-9 w-9 text-neutral-700 hover:bg-neutral-100"
