@@ -52,7 +52,7 @@ async function platformIdsForApprovers(db, companyId) {
      FROM users
      WHERE company_id = ?
        AND (
-         role IN ('admin', 'superadmin')
+         role IN ('admin', 'management', 'superadmin')
        )
        AND COALESCE(platform_user_id, auth_user_id) IS NOT NULL`,
     [companyId],

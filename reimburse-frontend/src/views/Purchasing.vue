@@ -122,7 +122,10 @@ const isStakeholder = computed(
 );
 const isRequestor = computed(() => currentUser.value.role === "requestor");
 const canDecidePurchase = computed(
-  () => isSuperadmin.value || currentUser.value.role === "admin",
+  () =>
+    isSuperadmin.value ||
+    currentUser.value.role === "admin" ||
+    currentUser.value.role === "management",
 );
 const canFullEdit = computed(() => {
   const u = currentUser.value;

@@ -68,7 +68,10 @@ const currentUser = computed(() => {
   }
 });
 const canDecide = computed(
-  () => currentUser.value.role === "superadmin" || currentUser.value.role === "admin",
+  () =>
+    currentUser.value.role === "superadmin" ||
+    currentUser.value.role === "admin" ||
+    currentUser.value.role === "management",
 );
 const canFullEdit = computed(() => {
   const role = currentUser.value.role;

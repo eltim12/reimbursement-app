@@ -210,7 +210,8 @@ router.beforeEach(async (to, from, next) => {
     return;
   }
 
-  const isPurchaseAdmin = isSuperadmin || user.role === "admin";
+  const isPurchaseAdmin =
+    isSuperadmin || user.role === "admin" || user.role === "management";
   if (to.meta.requiresPurchaseAdmin && !isPurchaseAdmin) {
     next("/purchasing");
     return;

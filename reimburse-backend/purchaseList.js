@@ -2,7 +2,11 @@ const URGENCY_RANK = { high: 3, medium: 2, low: 1 };
 
 function canDecidePurchase(user, isSuperadmin) {
   if (typeof isSuperadmin === "function" && isSuperadmin(user)) return true;
-  return user?.role === "admin" || user?.role === "superadmin";
+  return (
+    user?.role === "admin" ||
+    user?.role === "management" ||
+    user?.role === "superadmin"
+  );
 }
 
 function canReviewPurchase(user, order, isSuperadmin) {

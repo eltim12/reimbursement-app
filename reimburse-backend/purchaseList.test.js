@@ -10,6 +10,7 @@ const {
 
 const admin = { id: 1, role: "admin" };
 const finance = { id: 2, role: "finance" };
+const management = { id: 3, role: "management" };
 const isSuperadmin = (user) => user?.role === "superadmin";
 
 const orders = [
@@ -53,10 +54,12 @@ const orders = [
   },
 ];
 
-test("only an admin can review a pending request", () => {
+test("admin and management can review a pending request", () => {
   assert.equal(canReviewPurchase(admin, orders[0], isSuperadmin), true);
+  assert.equal(canReviewPurchase(management, orders[0], isSuperadmin), true);
   assert.equal(canReviewPurchase(finance, orders[0], isSuperadmin), false);
   assert.equal(canReviewPurchase(admin, orders[2], isSuperadmin), false);
+  assert.equal(canReviewPurchase(management, orders[2], isSuperadmin), false);
   assert.equal(canReviewPurchase({ role: "superadmin" }, orders[0], isSuperadmin), true);
 });
 
@@ -68,6 +71,11 @@ test("review queue keeps pending requests and drops decided ones", () => {
   );
   const financeView = filterPurchaseOrders(orders, { view: "review" }, finance, isSuperadmin);
   assert.equal(financeView.length, 0);
+  const managementView = filterPurchaseOrders(orders, { view: "review" }, management, isSuperadmin);
+  assert.deepEqual(
+    managementView.map((row) => row.id),
+    [1, 2, 4],
+  );
 });
 
 test("review sort puts the oldest high-urgency request first", () => {

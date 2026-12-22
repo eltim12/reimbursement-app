@@ -79,7 +79,10 @@ const isStakeholder = computed(() => user.value.role === "stakeholder");
 const isSuperadmin = computed(() => user.value.role === "superadmin");
 const isRequestor = computed(() => user.value.role === "requestor");
 const canDecidePurchase = computed(
-  () => isSuperadmin.value || user.value.role === "admin",
+  () =>
+    isSuperadmin.value ||
+    user.value.role === "admin" ||
+    user.value.role === "management",
 );
 const hasFinanceModule = computed(() => {
   const mods = user.value.mods;

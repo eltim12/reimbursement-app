@@ -42,7 +42,7 @@ module.exports = function registerPurchasingRoutes({
   const isPurchaseRequestor = (user) => user?.role === "requestor";
 
   const canDecidePurchase = (user) =>
-    isSuperadmin(user) || user?.role === "admin";
+    purchaseList.canDecidePurchase(user, isSuperadmin);
 
   const canFullEditPurchasing = (user) => {
     if (isStakeholder(user) || isPurchaseRequestor(user)) return false;
@@ -1146,7 +1146,7 @@ module.exports = function registerPurchasingRoutes({
             ) {
               return res.status(403).json({
                 success: false,
-                error: "Only an admin can approve or reject a purchase request",
+                error: "Only admin or management can approve or reject a purchase request",
               });
             }
             if (
@@ -1222,7 +1222,7 @@ module.exports = function registerPurchasingRoutes({
               ) {
                 return res.status(403).json({
                   success: false,
-                  error: "Only an admin can approve or reject a purchase request",
+                  error: "Only admin or management can approve or reject a purchase request",
                 });
               }
               const proof = row.received_proof_image
