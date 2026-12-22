@@ -6,7 +6,6 @@ import {
   ArrowLeft,
   ArrowUp,
   ArrowUpDown,
-  Check,
   ChevronRight,
   Eye,
   FileDown,
@@ -181,6 +180,11 @@ const filters = ref({
 
 const sortKey = ref("request_date");
 const sortDir = ref("desc");
+const LIST_STATE_KEY = "whtb.purchasingListState";
+const listView = ref("all");
+const reviewCount = ref(0);
+const pendingListScroll = ref(null);
+const decisionResult = ref(null);
 
 const editingPoCode = ref("");
 const linkedIncomingDocs = ref([]);
@@ -677,10 +681,95 @@ const choicesForItem = (row) => {
 const DECISION_STATUSES = new Set(["approved", "rejected"]);
 
 function statusChoicesFor(items, current) {
-  if (canDecidePurchase.value) return items;
   return items.filter(
     (item) => !DECISION_STATUSES.has(item.value) || item.value === current,
   );
+}
+
+function canReviewRow(row) {
+  if (row?.canReview === true || row?.canReview === 1) return true;
+  if (row?.canReview === false || row?.canReview === 0) return false;
+  return canDecidePurchase.value && row?.status === "pending";
+}
+
+const canUpdateOperationalStatus = computed(() => {
+  const status = detailItem.value?.status;
+  return (
+    canManageStatus.value &&
+    !!status &&
+    status !== "pending" &&
+    status !== "received"
+  );
+});
+
+const showDecisionBar = computed(
+  () =>
+    isDetailPage.value &&
+    detailTab.value === "detail" &&
+    !!detailItem.value &&
+    canReviewRow(detailItem.value) &&
+    !decideOpen.value &&
+    !previewImageUrl.value &&
+    !showStatusModal.value &&
+    !showDeleteModal.value,
+);
+
+function listScrollEl() {
+  return document.querySelector("main");
+}
+
+function rememberListState() {
+  const main = listScrollEl();
+  sessionStorage.setItem(
+    LIST_STATE_KEY,
+    JSON.stringify({
+      pendingRestore: true,
+      view: listView.value,
+      filters: { ...filters.value },
+      companyFilter: companyFilter.value,
+      sortKey: sortKey.value,
+      sortDir: sortDir.value,
+      scrollTop: main?.scrollTop || 0,
+    }),
+  );
+}
+
+function restoreListState() {
+  try {
+    const raw = sessionStorage.getItem(LIST_STATE_KEY);
+    if (!raw) return false;
+    const state = JSON.parse(raw);
+    if (!state?.pendingRestore) return false;
+    if (state.view === "review" || state.view === "all") listView.value = state.view;
+    if (state.filters && typeof state.filters === "object") {
+      filters.value = { ...filters.value, ...state.filters };
+    }
+    if (typeof state.companyFilter === "string") companyFilter.value = state.companyFilter;
+    if (state.sortKey) sortKey.value = state.sortKey;
+    if (state.sortDir === "asc" || state.sortDir === "desc") sortDir.value = state.sortDir;
+    pendingListScroll.value = Number(state.scrollTop) || 0;
+    sessionStorage.setItem(
+      LIST_STATE_KEY,
+      JSON.stringify({ ...state, pendingRestore: false }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function restoreListScroll() {
+  if (pendingListScroll.value == null) return;
+  await nextTick();
+  const main = listScrollEl();
+  if (main) main.scrollTop = pendingListScroll.value;
+  pendingListScroll.value = null;
+}
+
+async function setListView(value) {
+  listView.value = value === "review" ? "review" : "all";
+  if (listView.value === "review") filters.value.status = "";
+  await load();
 }
 
 const workflowLabel = (value) => {
@@ -1078,16 +1167,19 @@ const load = async () => {
     if (filters.value.search.trim()) params.search = filters.value.search.trim();
     if (filters.value.category) params.category = filters.value.category;
     if (filters.value.urgency) params.urgency = filters.value.urgency;
-    if (filters.value.status) params.status = filters.value.status;
+    if (listView.value !== "review" && filters.value.status)
+      params.status = filters.value.status;
     if (filters.value.requestorId)
       params.requestorId = filters.value.requestorId;
     if (filters.value.dateFrom) params.dateFrom = filters.value.dateFrom;
     if (filters.value.dateTo) params.dateTo = filters.value.dateTo;
+    if (canDecidePurchase.value) params.view = listView.value;
 
     const response = await api.getPurchasing(params);
     if (response.success) {
       orders.value = response.orders || response.requests || [];
       canCommercial.value = !!response.canCommercial;
+      reviewCount.value = Number(response.reviewCount) || 0;
       hydrateOrderNoteLabels(orders.value);
     }
   } catch (error) {
@@ -1509,6 +1601,7 @@ const applyDetail = (row) => {
 
 const openDetail = (row) => {
   if (!row?.id) return;
+  rememberListState();
   router.push({ name: "PurchasingDetail", params: { id: row.id } });
 };
 
@@ -1587,39 +1680,86 @@ const decideOpen = ref(false);
 const decideStatus = ref("");
 const decideTarget = ref(null);
 const deciding = ref(false);
+const decideError = ref("");
+const rejectReason = ref("");
+const decideTriggerEl = ref(null);
+const backToListBtn = ref(null);
 
-function openDecision(status, row) {
-  const target = row || detailItem.value;
-  if (!target || !canDecidePurchase.value || target.status !== "pending") return;
+const decideItemLines = computed(() => detailItem.value?.items || decideTarget.value?.items || []);
+const decidePendingLines = computed(() =>
+  decideItemLines.value.filter((item) => (item.status || "pending") === "pending"),
+);
+const decideLineCount = computed(
+  () =>
+    decideItemLines.value.length ||
+    Number(decideTarget.value?.item_count) ||
+    Number(detailItem.value?.item_count) ||
+    0,
+);
+const decideTitle = computed(() => {
+  const po = decideTarget.value?.po_code || detailItem.value?.po_code || "";
+  const key =
+    decideStatus.value === "rejected" ? "rejectPurchaseTitlePo" : "approvePurchaseTitlePo";
+  return t(key).replace("{po}", po);
+});
+
+function openDecision(status, event) {
+  const target = detailItem.value;
+  if (!target || !canReviewRow(target)) return;
+  decideTriggerEl.value = event?.currentTarget || document.activeElement;
   decideTarget.value = target;
   decideStatus.value = status;
+  decideError.value = "";
+  if (status !== "rejected") rejectReason.value = "";
   decideOpen.value = true;
+}
+
+function closeDecisionDialog() {
+  if (deciding.value) return;
+  decideOpen.value = false;
+  decideError.value = "";
+  nextTick(() => decideTriggerEl.value?.focus?.());
 }
 
 async function confirmDecision() {
   if (!decideTarget.value || !canDecidePurchase.value || deciding.value) return;
   try {
     deciding.value = true;
-    const response = await api.updatePurchasing(decideTarget.value.id, {
+    decideError.value = "";
+    const payload = {
       statusScope: "order",
       status: decideStatus.value,
-    });
+    };
+    if (decideStatus.value === "rejected") {
+      payload.reject_reason = rejectReason.value.trim();
+    }
+    const response = await api.updatePurchasing(decideTarget.value.id, payload);
     if (!response.success) throw new Error("save");
+    const order = response.order || response.request || {};
+    decideOpen.value = false;
+    rejectReason.value = "";
+    decisionResult.value = {
+      status: order.status || decideStatus.value,
+      decidedAt: order.status_updated_at || new Date().toISOString(),
+    };
     showToast(
       decideStatus.value === "approved" ? t("purchaseApproved") : t("purchaseRejected"),
     );
-    decideOpen.value = false;
     if (isDetailPage.value) await loadDetailPage(decideTarget.value.id);
     else await load();
+    await nextTick();
+    backToListBtn.value?.$el?.focus?.() || backToListBtn.value?.focus?.();
   } catch (error) {
     if (error.response?.status === 409) {
       showToast(t("purchaseAlreadyDecided"), "error");
       decideOpen.value = false;
+      rejectReason.value = "";
       if (isDetailPage.value) await loadDetailPage(decideTarget.value.id);
       else await load();
       return;
     }
-    showToast(error.response?.data?.error || t("failedToUpdateStatus"), "error");
+    decideError.value =
+      error.response?.data?.error || t("decisionFailed");
   } finally {
     deciding.value = false;
   }
@@ -1965,24 +2105,34 @@ onMounted(async () => {
     await loadDetailPage(route.params.id);
     return;
   }
+  const restored = restoreListState();
+  if (!restored && canDecidePurchase.value) listView.value = "review";
   await Promise.all([load(), loadColleagues()]);
+  await restoreListScroll();
 });
 
 watch(
   () => route.params.id,
   (id) => {
-    if (isDetailPage.value && id) void loadDetailPage(id);
+    if (isDetailPage.value && id) {
+      decisionResult.value = null;
+      void loadDetailPage(id);
+    }
     if (isEditPage.value && id) void prepareEdit(id);
   },
 );
 
 watch(
   () => route.name,
-  (name, previous) => {
+  async (name, previous) => {
     if (!previous || name === previous) return;
     if (name === "PurchasingNew") void prepareCreate();
     if (name === "PurchasingEdit" && route.params.id) void prepareEdit(route.params.id);
-    if (name === "Purchasing") void load();
+    if (name === "Purchasing") {
+      restoreListState();
+      await load();
+      await restoreListScroll();
+    }
   },
 );
 </script>
@@ -2463,6 +2613,22 @@ watch(
         </Button>
       </div>
 
+      <Tabs
+        v-if="canDecidePurchase"
+        :model-value="listView"
+        @update:model-value="setListView"
+      >
+        <TabsList>
+          <TabsTrigger value="review">
+            {{ t("reviewQueueTab") }}
+            <span class="rounded-full bg-neutral-200/80 px-1.5 text-[10px] font-semibold tabular-nums text-neutral-700">
+              {{ reviewCount }}
+            </span>
+          </TabsTrigger>
+          <TabsTrigger value="all">{{ t("allRequestsTab") }}</TabsTrigger>
+        </TabsList>
+      </Tabs>
+
       <div class="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="text-sm font-medium text-neutral-900">{{ t("searchPurchasing") }}</p>
@@ -2570,7 +2736,7 @@ watch(
               </SelectContent>
             </Select>
           </div>
-          <div class="space-y-2">
+          <div v-if="listView !== 'review'" class="space-y-2">
             <Label>{{ t("filterStatus") }}</Label>
             <Select
               :model-value="filters.status"
@@ -2608,7 +2774,13 @@ watch(
             class="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-10 text-center text-sm text-neutral-500"
           >
             <ShoppingCart class="mx-auto mb-2 h-8 w-8 text-neutral-300" />
-            {{ listFiltersActive ? t("noPurchasingFiltered") : t("noPurchasing") }}
+            {{
+              listView === "review" && !listFiltersActive
+                ? t("reviewQueueClear")
+                : listFiltersActive
+                  ? t("noPurchasingFiltered")
+                  : t("noPurchasing")
+            }}
           </div>
           <template v-else>
             <div
@@ -2670,24 +2842,13 @@ watch(
                 @click.stop
               >
                 <Button
-                  v-if="canDecidePurchase && row.status === 'pending'"
+                  v-if="canReviewRow(row)"
                   variant="outline"
                   size="sm"
-                  class="h-8 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
-                  @click="openDecision('rejected', row)"
-                >
-                  <X class="h-4 w-4" />
-                  {{ t("rejectPurchase") }}
-                </Button>
-                <Button
-                  v-if="canDecidePurchase && row.status === 'pending'"
-                  variant="success"
-                  size="sm"
                   class="h-8"
-                  @click="openDecision('approved', row)"
+                  @click="openDetail(row)"
                 >
-                  <Check class="h-4 w-4" />
-                  {{ t("approvePurchase") }}
+                  {{ t("reviewRequest") }}
                 </Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger
@@ -2807,7 +2968,13 @@ watch(
               <tr v-else-if="sortedRows.length === 0">
                 <td colspan="7" class="px-4 py-12 text-center text-neutral-500">
                   <ShoppingCart class="mx-auto mb-2 h-8 w-8 text-neutral-300" />
-                  {{ listFiltersActive ? t("noPurchasingFiltered") : t("noPurchasing") }}
+                  {{
+                    listView === "review" && !listFiltersActive
+                      ? t("reviewQueueClear")
+                      : listFiltersActive
+                        ? t("noPurchasingFiltered")
+                        : t("noPurchasing")
+                  }}
                 </td>
               </tr>
               <tr
@@ -2817,9 +2984,13 @@ watch(
                 @click="openDetail(row)"
               >
                 <td class="allow-wrap max-w-[16rem] px-4 py-3">
-                  <div class="font-mono font-medium text-neutral-900">
+                  <button
+                    type="button"
+                    class="font-mono font-medium text-neutral-900 underline-offset-2 hover:underline"
+                    @click.stop="openDetail(row)"
+                  >
                     {{ row.po_code }}
-                  </div>
+                  </button>
                   <div class="mt-0.5 line-clamp-2 text-neutral-600">
                     {{ orderNoteLabel(row) }}
                   </div>
@@ -2854,24 +3025,13 @@ watch(
                 <td class="px-4 py-3" @click.stop>
                   <div class="flex items-center justify-end gap-1">
                     <Button
-                      v-if="canDecidePurchase && row.status === 'pending'"
+                      v-if="canReviewRow(row)"
                       variant="outline"
                       size="sm"
-                      class="h-8 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
-                      @click="openDecision('rejected', row)"
-                    >
-                      <X class="h-4 w-4" />
-                      {{ t("rejectPurchase") }}
-                    </Button>
-                    <Button
-                      v-if="canDecidePurchase && row.status === 'pending'"
-                      variant="success"
-                      size="sm"
                       class="h-8"
-                      @click="openDecision('approved', row)"
+                      @click="openDetail(row)"
                     >
-                      <Check class="h-4 w-4" />
-                      {{ t("approvePurchase") }}
+                      {{ t("reviewRequest") }}
                     </Button>
                     <DropdownMenu>
                       <DropdownMenuTrigger
@@ -3034,7 +3194,11 @@ watch(
     </Dialog>
 
     <!-- Detail PO -->
-    <div v-if="isDetailPage" class="mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-5">
+    <div
+      v-if="isDetailPage"
+      class="mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-5"
+      :class="showDecisionBar ? 'pb-28 sm:pb-24' : ''"
+    >
       <header class="min-w-0 space-y-2">
         <Button
           variant="ghost"
@@ -3072,54 +3236,38 @@ watch(
           </div>
           <div v-if="detailItem" class="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
             <Button
-              v-if="canDecidePurchase && detailItem.status === 'pending'"
-              variant="outline"
-              size="sm"
-              class="h-8 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
-              @click="openDecision('rejected')"
-            >
-              <X class="h-4 w-4" />
-              {{ t("rejectPurchase") }}
-            </Button>
-            <Button
-              v-if="canDecidePurchase && detailItem.status === 'pending'"
-              variant="success"
-              size="sm"
-              class="h-8"
-              @click="openDecision('approved')"
-            >
-              <Check class="h-4 w-4" />
-              {{ t("approvePurchase") }}
-            </Button>
-            <Button
-              v-if="canManageStatus && detailItem.status !== 'received'"
+              v-if="canUpdateOperationalStatus"
               size="sm"
               class="h-8"
               @click="startStatusEdit"
             >
               {{ t("updateStatus") }}
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              class="h-8"
-              :loading="exportingPoId === detailItem.id"
-              :disabled="exportingPoId !== null && exportingPoId !== detailItem.id"
-              @click="exportPo(detailItem)"
-            >
-              <FileDown v-if="exportingPoId !== detailItem.id" class="h-4 w-4" />
-              {{ t("exportPDF") }}
-            </Button>
-            <Button
-              v-if="canEditRow(detailItem)"
-              variant="outline"
-              size="sm"
-              class="h-8"
-              @click="openEdit(detailItem)"
-            >
-              <Pencil class="h-4 w-4" />
-              {{ t("editPurchasing") }}
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                class="h-8 gap-1 px-2.5 text-sm text-neutral-700 hover:bg-neutral-100"
+                :aria-label="t('moreActions')"
+              >
+                <MoreHorizontal class="h-4 w-4" />
+                <span>{{ t("moreActions") }}</span>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  :disabled="exportingPoId !== null"
+                  @select="exportPo(detailItem)"
+                >
+                  <FileDown class="h-4 w-4" />
+                  {{ t("exportPDF") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  v-if="canEditRow(detailItem)"
+                  @select="openEdit(detailItem)"
+                >
+                  <Pencil class="h-4 w-4" />
+                  {{ t("editPurchasing") }}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
       </header>
@@ -3186,6 +3334,27 @@ watch(
                   <Badge :class="statusBadgeClass(detailItem.status)">
                     {{ labelStatus(detailItem.status) }}
                   </Badge>
+                </Fact>
+                <Fact
+                  v-if="detailItem.status === 'approved' || detailItem.status === 'rejected'"
+                  :label="t('decisionTime')"
+                  wide
+                >
+                  <span class="text-sm text-neutral-700">
+                    {{
+                      t("decidedAt").replace(
+                        "{when}",
+                        formatLocaleDateTime(detailItem.status_updated_at, locale) || "—",
+                      )
+                    }}
+                  </span>
+                </Fact>
+                <Fact
+                  v-if="detailItem.status === 'rejected' && detailItem.reject_reason"
+                  :label="t('rejectReason')"
+                  wide
+                >
+                  <span class="whitespace-pre-line text-neutral-700">{{ detailItem.reject_reason }}</span>
                 </Fact>
                 <Fact :label="t('poNote')" wide>
                   <span
@@ -3712,6 +3881,67 @@ watch(
             </Button>
           </CardContent>
         </Card>
+
+        <div
+          v-if="decisionResult && detailTab === 'detail'"
+          class="rounded-xl border border-neutral-200 bg-white p-4"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <Badge :class="statusBadgeClass(detailItem.status)">
+              {{ labelStatus(detailItem.status) }}
+            </Badge>
+            <p class="text-sm text-neutral-600">
+              {{
+                t("decidedAt").replace(
+                  "{when}",
+                  formatLocaleDateTime(
+                    detailItem.status_updated_at || decisionResult.decidedAt,
+                    locale,
+                  ) || "—",
+                )
+              }}
+            </p>
+          </div>
+          <Button
+            ref="backToListBtn"
+            variant="outline"
+            class="mt-3 h-11"
+            @click="backFromDetail"
+          >
+            {{ t("backToPurchaseList") }}
+          </Button>
+        </div>
+
+        <div
+          v-if="showDecisionBar"
+          class="sticky bottom-0 z-20 -mx-4 border-t border-neutral-200 bg-white px-4 py-3 sm:mx-0 sm:px-0"
+        >
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p class="min-w-0 font-mono text-sm font-medium text-neutral-900">
+              {{ detailItem.po_code }}
+              <span class="font-sans font-normal text-neutral-600">
+                · {{ itemCountLabel(detailItem.items?.length || detailItem.item_count || 0) }}
+              </span>
+            </p>
+            <div class="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+              <Button
+                variant="outline"
+                class="h-11 min-h-11 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                :disabled="deciding"
+                @click="openDecision('rejected', $event)"
+              >
+                {{ t("rejectPurchase") }}
+              </Button>
+              <Button
+                class="h-11 min-h-11"
+                :disabled="deciding"
+                @click="openDecision('approved', $event)"
+              >
+                {{ t("approvePurchase") }}
+              </Button>
+            </div>
+          </div>
+        </div>
       </template>
     </div>
 
@@ -3886,20 +4116,74 @@ watch(
       </template>
     </Dialog>
 
-    <ConfirmDialog
+    <Dialog
       :open="decideOpen"
-      :title="decideStatus === 'rejected' ? t('rejectPurchaseTitle') : t('approvePurchaseTitle')"
-      :description="decideStatus === 'rejected' ? t('rejectPurchaseBody') : t('approvePurchaseBody')"
-      :confirm-label="decideStatus === 'rejected' ? t('rejectPurchase') : t('approvePurchase')"
-      :confirm-variant="decideStatus === 'rejected' ? 'destructive' : 'success'"
-      :loading="deciding"
-      @update:open="(v) => (decideOpen = v)"
-      @confirm="confirmDecision"
+      :title="decideTitle"
+      class="max-w-md"
+      actions-class="grid w-full grid-cols-2 gap-2"
+      @update:open="(v) => (v ? (decideOpen = true) : closeDecisionDialog())"
     >
-      <p v-if="decideTarget?.po_code" class="font-mono text-sm font-medium text-neutral-900">
-        {{ decideTarget.po_code }}
-      </p>
-    </ConfirmDialog>
+      <div class="space-y-3">
+        <p class="text-sm text-neutral-700">
+          {{ decideTarget?.requestor_name || detailItem?.requestor_name || "—" }}
+        </p>
+        <p class="text-sm text-neutral-600">
+          {{ t("decisionAppliesTo").replace("{n}", String(decideLineCount)) }}
+        </p>
+        <div v-if="decidePendingLines.length && decidePendingLines.length !== decideLineCount">
+          <p class="text-xs font-medium text-neutral-500">{{ t("decisionPendingLines") }}</p>
+          <ul class="mt-1 list-disc space-y-1 pl-5 text-sm text-neutral-700">
+            <li v-for="item in decidePendingLines" :key="item.id">
+              {{ displayLocalized(item.item_name) || item.item_name }}
+            </li>
+          </ul>
+        </div>
+        <ul
+          v-else-if="decideItemLines.length"
+          class="list-disc space-y-1 pl-5 text-sm text-neutral-700"
+        >
+          <li v-for="item in decideItemLines" :key="item.id">
+            {{ displayLocalized(item.item_name) || item.item_name }}
+          </li>
+        </ul>
+        <div v-if="decideStatus === 'rejected'" class="space-y-2">
+          <Label for="purchase-reject-reason">{{ t("rejectReason") }}</Label>
+          <Textarea
+            id="purchase-reject-reason"
+            v-model="rejectReason"
+            :rows="3"
+            :disabled="deciding"
+          />
+          <p class="text-xs text-neutral-500">{{ t("rejectReasonHint") }}</p>
+        </div>
+        <p v-if="decideError" class="text-sm text-red-700" role="alert">
+          {{ decideError }}
+        </p>
+      </div>
+      <template #actions>
+        <Button
+          variant="outline"
+          class="h-11 w-full"
+          :disabled="deciding"
+          @click="closeDecisionDialog"
+        >
+          {{ t("cancel") }}
+        </Button>
+        <Button
+          class="h-11 w-full"
+          :variant="decideStatus === 'rejected' ? 'destructive' : 'default'"
+          :loading="deciding"
+          :disabled="deciding"
+          @click="confirmDecision"
+        >
+          {{
+            decideStatus === "rejected"
+              ? t("rejectPurchaseConfirm")
+              : t("approvePurchaseConfirm")
+          }}
+        </Button>
+      </template>
+    </Dialog>
 
     <ConfirmDialog
       :open="showDeleteModal"

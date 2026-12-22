@@ -132,6 +132,7 @@ module.exports = function registerPurchasingRoutes({
       urgency: row.urgency,
       status: deriveOrderStatus(mappedItems),
       note: row.note || "",
+      reject_reason: row.reject_reason || "",
       quotation_no: row.quotation_no || "",
       request_date: formatDateTime(row.request_date),
       received_proof_image: row.received_proof_image || null,
@@ -867,10 +868,20 @@ module.exports = function registerPurchasingRoutes({
         ) {
           return res.status(403).json({ success: false, error: "Forbidden" });
         }
+        const presented = workflow.present(
+          await workflow.decorate(db, order),
+          req.user,
+        );
+        presented.canReview = purchaseList.canReviewPurchase(
+          req.user,
+          presented,
+          isSuperadmin,
+        );
         res.json({
           success: true,
-          order: workflow.present(await workflow.decorate(db, order), req.user),
+          order: presented,
           canCommercial: workflow.hasCommercial(req.user),
+          canDecide: canDecidePurchase(req.user),
         });
       } catch (error) {
         console.error("Error loading purchasing:", error);
@@ -1181,6 +1192,16 @@ module.exports = function registerPurchasingRoutes({
 
             if (req.body.status === "received") {
               received_at = existing.received_at || new Date();
+            }
+
+            if (req.body.status === "rejected") {
+              const rejectReason = String(req.body.reject_reason || "")
+                .trim()
+                .slice(0, 500);
+              await db.query(
+                "UPDATE purchasing_orders SET reject_reason = ? WHERE id = ?",
+                [rejectReason || null, existing.id],
+              );
             }
 
             // Apply same status to all items (single-supplier / whole PO)

@@ -183,6 +183,7 @@ async function migrate(existingDb = null) {
         urgency VARCHAR(20) NOT NULL DEFAULT 'medium',
         status VARCHAR(20) NOT NULL DEFAULT 'pending',
         note TEXT,
+        reject_reason VARCHAR(500) NULL,
         request_date DATETIME NOT NULL,
         received_proof_image VARCHAR(500),
         received_note TEXT,
@@ -576,6 +577,13 @@ async function migrate(existingDb = null) {
         "ALTER TABLE purchasing_orders ADD COLUMN quotation_no VARCHAR(80) NULL AFTER po_code",
       );
       console.log("✓ purchasing_orders.quotation_no");
+    }
+
+    if (!(await columnExists(db, "purchasing_orders", "reject_reason"))) {
+      await db.query(
+        "ALTER TABLE purchasing_orders ADD COLUMN reject_reason VARCHAR(500) NULL AFTER note",
+      );
+      console.log("✓ purchasing_orders.reject_reason");
     }
 
     if (!(await columnExists(db, "users", "purchasing_commercial"))) {
