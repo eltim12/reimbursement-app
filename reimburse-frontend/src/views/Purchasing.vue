@@ -714,6 +714,38 @@ const showDecisionBar = computed(
     !showDeleteModal.value,
 );
 
+const detailItems = computed(() => detailItem.value?.items || []);
+const itemKindCountLabel = computed(() =>
+  t("itemKindCount").replace(
+    "{n}",
+    String(detailItems.value.length || detailItem.value?.item_count || 0),
+  ),
+);
+const showItemStatusColumn = computed(() => {
+  const items = detailItems.value;
+  if (!items.length) return false;
+  const statuses = items.map((item) => item.status || "pending");
+  return new Set(statuses).size > 1 || statuses.some((status) => status !== detailItem.value?.status);
+});
+const showItemSupplierColumn = computed(() => {
+  const suppliers = detailItems.value.map((item) => String(item.supplier || "").trim());
+  const filled = suppliers.filter(Boolean);
+  if (!filled.length) return false;
+  return new Set(filled).size > 1 || filled.length !== suppliers.length;
+});
+const uniformSupplier = computed(() => {
+  if (showItemSupplierColumn.value) return "";
+  const filled = [
+    ...new Set(detailItems.value.map((item) => String(item.supplier || "").trim()).filter(Boolean)),
+  ];
+  return filled.length === 1 ? filled[0] : "";
+});
+const detailCategoryLabel = computed(() => {
+  const category = detailItem.value?.category;
+  if (!category) return "";
+  return category === "mixed" ? t("purchasingCatMixed") : labelCategory(category);
+});
+
 function listScrollEl() {
   return document.querySelector("main");
 }
@@ -3196,8 +3228,8 @@ watch(
     <!-- Detail PO -->
     <div
       v-if="isDetailPage"
-      class="mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-5"
-      :class="showDecisionBar ? 'pb-28 sm:pb-24' : ''"
+      class="@container mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-5"
+      :class="showDecisionBar ? 'pb-28 @min-[56rem]:pb-0 sm:pb-24' : ''"
     >
       <header class="min-w-0 space-y-2">
         <Button
@@ -3234,7 +3266,7 @@ watch(
               {{ detailPartyLine(detailItem) }}
             </p>
           </div>
-          <div v-if="detailItem" class="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+          <div v-if="detailItem" class="ml-auto flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
             <Button
               v-if="canUpdateOperationalStatus"
               size="sm"
@@ -3299,218 +3331,230 @@ watch(
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="detail" class="mt-3 flex flex-col gap-4">
-        <div class="grid min-w-0 gap-4 md:grid-cols-2">
-          <Card class="min-w-0">
-            <CardHeader>
-              <CardTitle>{{ t("barangMasukDokumen") }}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <FactGrid>
-                <Fact :label="t('poCode')">
-                  <span class="font-mono font-semibold tracking-tight">{{ detailItem.po_code }}</span>
-                </Fact>
-                <Fact :label="t('requestDate')">
-                  <span class="tabular-nums">{{ formatLocaleDateTime(detailItem.request_date, locale) }}</span>
-                </Fact>
-                <Fact :label="t('purchasingCategory')">
-                  <Badge v-if="detailItem.category" variant="outline">
-                    {{ detailItem.category === "mixed" ? t("purchasingCatMixed") : labelCategory(detailItem.category) }}
-                  </Badge>
-                  <span v-else class="text-neutral-400">—</span>
-                </Fact>
-                <Fact :label="t('urgency')">
-                  <Badge :class="urgencyBadgeClass(detailItem.urgency)">
-                    {{ labelUrgency(detailItem.urgency) }}
-                  </Badge>
-                </Fact>
-                <Fact :label="t('quotationNo')">
-                  <span v-if="detailItem.quotation_no" class="font-mono font-semibold tracking-tight">
-                    {{ detailItem.quotation_no }}
-                  </span>
-                  <span v-else class="text-neutral-400">—</span>
-                </Fact>
-                <Fact :label="t('purchasingStatus')">
-                  <Badge :class="statusBadgeClass(detailItem.status)">
-                    {{ labelStatus(detailItem.status) }}
-                  </Badge>
-                </Fact>
-                <Fact
-                  v-if="detailItem.status === 'approved' || detailItem.status === 'rejected'"
-                  :label="t('decisionTime')"
-                  wide
-                >
-                  <span class="text-sm text-neutral-700">
-                    {{
-                      t("decidedAt").replace(
-                        "{when}",
-                        formatLocaleDateTime(detailItem.status_updated_at, locale) || "—",
-                      )
-                    }}
-                  </span>
-                </Fact>
-                <Fact
-                  v-if="detailItem.status === 'rejected' && detailItem.reject_reason"
-                  :label="t('rejectReason')"
-                  wide
-                >
-                  <span class="whitespace-pre-line text-neutral-700">{{ detailItem.reject_reason }}</span>
-                </Fact>
-                <Fact :label="t('poNote')" wide>
-                  <span
-                    v-if="displayLocalized(detailItem.note) || detailItem.note"
-                    class="whitespace-pre-line text-neutral-700"
-                  >{{ displayLocalized(detailItem.note) || detailItem.note }}</span>
-                  <span v-else class="text-neutral-400">—</span>
-                </Fact>
-              </FactGrid>
-            </CardContent>
-          </Card>
-
-          <Card class="min-w-0">
-            <CardHeader>
-              <CardTitle>{{ t("barangMasukPihak") }}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <FactGrid>
-                <Fact :label="t('requestor')" wide>
-                  <span class="font-medium">{{ detailItem.requestor_name || "—" }}</span>
-                  <span v-if="detailItem.requestor_email" class="block break-all text-xs text-neutral-500">
-                    {{ detailItem.requestor_email }}
-                  </span>
-                </Fact>
-                <Fact
-                  v-if="detailItem.created_by_id && detailItem.created_by_id !== detailItem.requestor_id"
-                  :label="t('submittedBy')"
-                  wide
-                >
-                  <span class="font-medium">{{ detailItem.created_by_name || "—" }}</span>
-                </Fact>
-                <Fact :label="t('supplier')" wide>
-                  <span v-if="detailSuppliers(detailItem).length" class="font-medium">
-                    {{ detailSuppliers(detailItem).join(" · ") }}
-                  </span>
-                  <span v-else class="text-neutral-400">—</span>
-                </Fact>
-              </FactGrid>
-            </CardContent>
-          </Card>
-        </div>
-
-        <Card id="items" class="min-w-0">
-          <CardHeader>
-            <CardTitle class="flex flex-wrap items-center gap-2">
-              {{ t("items") }}
-              <span class="rounded-full bg-neutral-200/80 px-1.5 text-[11px] font-semibold tabular-nums text-neutral-700">
-                {{ detailItem.items?.length || 0 }}
-              </span>
-            </CardTitle>
-          </CardHeader>
-          <CardContent class="px-0">
-            <div class="max-w-full overflow-x-auto">
-            <table class="w-full min-w-[40rem] text-left text-sm">
-              <thead class="text-xs text-neutral-500">
-                <tr class="border-b border-neutral-200">
-                  <th class="px-6 py-2 text-left font-medium">#</th>
-                  <th class="px-3 py-2 text-left font-medium">{{ t("itemName") }}</th>
-                  <th class="px-3 py-2 text-right font-medium">{{ t("quantity") }}</th>
-                  <th class="px-3 py-2 text-left font-medium">{{ t("supplier") }}</th>
-                  <th class="px-3 py-2 text-left font-medium">{{ t("purchasingStatus") }}</th>
-                  <th class="px-6 py-2 text-left font-medium">{{ t("purchasingPicture") }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="(item, idx) in detailItem.items || []"
-                  :key="item.id || idx"
-                  class="border-b border-neutral-100 last:border-0"
-                >
-                  <td class="px-6 py-2.5 tabular-nums text-neutral-500">{{ idx + 1 }}</td>
-                  <td class="px-3 py-2.5">
-                    <div class="font-medium">
-                      {{ displayLocalized(item.item_name) }}
-                    </div>
-                    <div
-                      v-if="detailItem.category === 'mixed'"
-                      class="text-xs text-neutral-500"
-                    >
-                      {{ labelCategory(item.category) }}
-                    </div>
-                    <div
-                      v-if="item.note"
-                      class="mt-1 text-xs text-neutral-500"
-                    >
-                      {{ displayLocalized(item.note) }}
-                    </div>
-                    <div
-                      v-if="item.workflow_linked"
-                      class="mt-1 text-xs tabular-nums text-neutral-500"
-                    >
-                      {{ t("receivedQty") }}
-                      {{ item.accepted_qty || 0 }} / {{ item.ordered_qty || item.quantity }}
-                      <span v-if="Number(item.outstanding_qty) > 0">
-                        · {{ t("remainingQty") }} {{ item.outstanding_qty }}
+          <TabsContent value="detail" class="mt-3">
+            <div class="grid min-w-0 items-start gap-5 @min-[56rem]:grid-cols-[minmax(0,1fr)_20rem] @min-[72rem]:grid-cols-[minmax(0,1fr)_22rem]">
+              <div class="flex min-w-0 flex-col gap-4">
+                <Card id="items" class="min-w-0">
+                  <CardHeader>
+                    <CardTitle class="flex flex-wrap items-center gap-2">
+                      {{ t("items") }}
+                      <span class="rounded-full bg-neutral-200/80 px-1.5 text-[11px] font-semibold tabular-nums text-neutral-700">
+                        {{ detailItem.items?.length || 0 }}
                       </span>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent class="px-0">
+                    <div class="max-w-full overflow-x-auto">
+                      <table class="w-full text-left text-sm">
+                        <thead class="text-xs text-neutral-500">
+                          <tr class="border-b border-neutral-200">
+                            <th class="px-6 py-2 text-left font-medium">{{ t("itemName") }}</th>
+                            <th class="px-3 py-2 text-right font-medium">{{ t("quantity") }}</th>
+                            <th v-if="showItemSupplierColumn" class="px-3 py-2 text-left font-medium">{{ t("supplier") }}</th>
+                            <th v-if="showItemStatusColumn" class="px-6 py-2 text-left font-medium">{{ t("purchasingStatus") }}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr
+                            v-for="(item, idx) in detailItem.items || []"
+                            :key="item.id || idx"
+                            class="border-b border-neutral-100 last:border-0"
+                          >
+                            <td class="px-6 py-2.5">
+                              <div class="flex min-w-0 items-start gap-3">
+                                <div class="flex shrink-0 gap-1">
+                                  <button
+                                    v-if="getImageUrl(item.picture)"
+                                    type="button"
+                                    :aria-label="t('purchasingPicture')"
+                                    @click="openImagePreview(item.picture)"
+                                  >
+                                    <img
+                                      :src="getImageUrl(item.picture)"
+                                      :alt="t('purchasingPicture')"
+                                      class="h-10 w-10 rounded-md object-cover"
+                                    />
+                                  </button>
+                                  <button
+                                    v-if="getImageUrl(item.received_proof_image)"
+                                    type="button"
+                                    :aria-label="t('receivedProof')"
+                                    @click="openImagePreview(item.received_proof_image)"
+                                  >
+                                    <img
+                                      :src="getImageUrl(item.received_proof_image)"
+                                      :alt="t('receivedProof')"
+                                      class="h-10 w-10 rounded-md object-cover"
+                                    />
+                                  </button>
+                                </div>
+                                <div class="min-w-0">
+                                  <div class="break-words font-medium">
+                                    {{ displayLocalized(item.item_name) }}
+                                  </div>
+                                  <div
+                                    v-if="detailItem.category === 'mixed'"
+                                    class="text-xs text-neutral-500"
+                                  >
+                                    {{ labelCategory(item.category) }}
+                                  </div>
+                                  <div
+                                    v-if="item.note"
+                                    class="mt-1 break-words text-xs text-neutral-500"
+                                  >
+                                    {{ displayLocalized(item.note) }}
+                                  </div>
+                                  <div
+                                    v-if="item.workflow_linked"
+                                    class="mt-1 text-xs tabular-nums text-neutral-500"
+                                  >
+                                    {{ t("receivedQty") }}
+                                    {{ item.accepted_qty || 0 }} / {{ item.ordered_qty || item.quantity }}
+                                    <span v-if="Number(item.outstanding_qty) > 0">
+                                      · {{ t("remainingQty") }} {{ item.outstanding_qty }}
+                                    </span>
+                                  </div>
+                                  <div
+                                    v-if="receiptsForItem(item).length"
+                                    class="mt-1 break-all font-mono text-xs text-neutral-500"
+                                  >
+                                    {{
+                                      [...new Set(receiptsForItem(item).map((row) => row.document_number).filter(Boolean))].join(", ")
+                                    }}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                            <td class="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                              {{ item.quantity }} {{ labelUnit(item.unit) }}
+                            </td>
+                            <td v-if="showItemSupplierColumn" class="break-words px-3 py-2.5 text-neutral-700">
+                              {{ item.supplier || "—" }}
+                            </td>
+                            <td v-if="showItemStatusColumn" class="whitespace-nowrap px-6 py-2.5">
+                              <Badge :class="statusBadgeClass(item.status)">
+                                {{ labelStatus(item.status) }}
+                              </Badge>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
                     </div>
+                  </CardContent>
+                </Card>
+
+                <Card class="min-w-0">
+                  <CardHeader>
+                    <CardTitle>{{ t("requestDetailCard") }}</CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <FactGrid>
+                      <Fact :label="t('purchasingCategory')">
+                        <Badge v-if="detailCategoryLabel" variant="outline">
+                          {{ detailCategoryLabel }}
+                        </Badge>
+                        <span v-else class="text-neutral-400">—</span>
+                      </Fact>
+                      <Fact :label="t('quotationNo')">
+                        <span
+                          v-if="detailItem.quotation_no"
+                          class="break-all font-mono font-semibold tracking-tight"
+                        >
+                          {{ detailItem.quotation_no }}
+                        </span>
+                        <span v-else class="text-neutral-400">—</span>
+                      </Fact>
+                      <Fact :label="t('requestor')" wide>
+                        <span class="break-words font-medium">{{ detailItem.requestor_name || "—" }}</span>
+                        <span v-if="detailItem.requestor_email" class="block break-all text-xs text-neutral-500">
+                          {{ detailItem.requestor_email }}
+                        </span>
+                      </Fact>
+                      <Fact
+                        v-if="detailItem.created_by_id && detailItem.created_by_id !== detailItem.requestor_id"
+                        :label="t('submittedBy')"
+                        wide
+                      >
+                        <span class="break-words font-medium">{{ detailItem.created_by_name || "—" }}</span>
+                      </Fact>
+                      <Fact v-if="uniformSupplier" :label="t('supplier')" wide>
+                        <span class="break-words font-medium">{{ uniformSupplier }}</span>
+                      </Fact>
+                      <Fact
+                        v-if="detailItem.status === 'approved' || detailItem.status === 'rejected'"
+                        :label="t('decisionTime')"
+                        wide
+                      >
+                        <span class="text-sm text-neutral-700">
+                          {{
+                            t("decidedAt").replace(
+                              "{when}",
+                              formatLocaleDateTime(detailItem.status_updated_at, locale) || "—",
+                            )
+                          }}
+                        </span>
+                      </Fact>
+                      <Fact
+                        v-if="detailItem.status === 'rejected' && detailItem.reject_reason"
+                        :label="t('rejectReason')"
+                        wide
+                      >
+                        <span class="whitespace-pre-line break-words text-neutral-700">{{ detailItem.reject_reason }}</span>
+                      </Fact>
+                      <Fact :label="t('poNote')" wide>
+                        <span
+                          v-if="displayLocalized(detailItem.note) || detailItem.note"
+                          class="whitespace-pre-line break-words text-neutral-700"
+                        >{{ displayLocalized(detailItem.note) || detailItem.note }}</span>
+                        <span v-else class="text-neutral-400">—</span>
+                      </Fact>
+                    </FactGrid>
+                  </CardContent>
+                </Card>
+              </div>
+
+              <aside class="hidden min-w-0 @min-[56rem]:sticky @min-[56rem]:top-0 @min-[56rem]:block @min-[56rem]:self-start">
+                <Card class="min-w-0">
+                  <CardHeader>
+                    <CardTitle>{{ t("requestReviewCard") }}</CardTitle>
+                  </CardHeader>
+                  <CardContent class="space-y-4">
+                    <FactGrid>
+                      <Fact :label="t('requestor')" wide>
+                        <span class="break-words font-medium">{{ detailItem.requestor_name || "—" }}</span>
+                      </Fact>
+                      <Fact :label="t('purchasingCategory')" wide>
+                        <span v-if="detailCategoryLabel" class="font-medium">{{ detailCategoryLabel }}</span>
+                        <span v-else class="text-neutral-400">—</span>
+                      </Fact>
+                      <Fact :label="t('items')" wide>
+                        <span class="font-medium tabular-nums">{{ itemKindCountLabel }}</span>
+                      </Fact>
+                    </FactGrid>
                     <div
-                      v-if="receiptsForItem(item).length"
-                      class="mt-1 font-mono text-xs text-neutral-500"
+                      v-if="showDecisionBar"
+                      class="grid grid-cols-2 gap-2"
                     >
-                      {{
-                        [...new Set(receiptsForItem(item).map((row) => row.document_number).filter(Boolean))].join(", ")
-                      }}
-                    </div>
-                  </td>
-                  <td class="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
-                    {{ item.quantity }}
-                    <span class="text-neutral-500">{{ labelUnit(item.unit) }}</span>
-                  </td>
-                  <td class="px-3 py-2.5 text-neutral-700">
-                    {{ item.supplier || "—" }}
-                  </td>
-                  <td class="whitespace-nowrap px-3 py-2.5">
-                    <Badge :class="statusBadgeClass(item.status)">
-                      {{ labelStatus(item.status) }}
-                    </Badge>
-                  </td>
-                  <td class="px-6 py-2.5">
-                    <div class="flex gap-2">
-                      <button
-                        v-if="getImageUrl(item.picture)"
-                        type="button"
-                        :aria-label="t('purchasingPicture')"
-                        @click="openImagePreview(item.picture)"
+                      <Button
+                        variant="outline"
+                        class="h-11 min-h-11 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                        :disabled="deciding"
+                        @click="openDecision('rejected', $event)"
                       >
-                        <img
-                          :src="getImageUrl(item.picture)"
-                          :alt="t('purchasingPicture')"
-                          class="h-10 w-10 rounded-md object-cover"
-                        />
-                      </button>
-                      <button
-                        v-if="getImageUrl(item.received_proof_image)"
-                        type="button"
-                        :aria-label="t('receivedProof')"
-                        @click="openImagePreview(item.received_proof_image)"
+                        {{ t("rejectPurchase") }}
+                      </Button>
+                      <Button
+                        class="h-11 min-h-11"
+                        :disabled="deciding"
+                        @click="openDecision('approved', $event)"
                       >
-                        <img
-                          :src="getImageUrl(item.received_proof_image)"
-                          :alt="t('receivedProof')"
-                          class="h-10 w-10 rounded-md object-cover"
-                        />
-                      </button>
-                      <span
-                        v-if="!getImageUrl(item.picture) && !getImageUrl(item.received_proof_image)"
-                        class="text-neutral-400"
-                      >—</span>
+                        {{ t("approvePurchase") }}
+                      </Button>
                     </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+                  </CardContent>
+                </Card>
+              </aside>
             </div>
-          </CardContent>
-        </Card>
           </TabsContent>
 
           <TabsContent value="logistics" class="mt-3 flex flex-col gap-5">
@@ -3914,7 +3958,7 @@ watch(
 
         <div
           v-if="showDecisionBar"
-          class="sticky bottom-0 z-20 -mx-4 border-t border-neutral-200 bg-white px-4 py-3 sm:mx-0 sm:px-0"
+          class="sticky bottom-0 z-20 -mx-4 border-t border-neutral-200 bg-white px-4 py-3 @min-[56rem]:hidden sm:mx-0 sm:px-0"
         >
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <p class="min-w-0 font-mono text-sm font-medium text-neutral-900">
