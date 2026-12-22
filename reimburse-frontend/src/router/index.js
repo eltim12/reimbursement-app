@@ -7,7 +7,6 @@ import Categories from "../views/Categories.vue";
 import Analytics from "../views/Analytics.vue";
 import Companies from "../views/Companies.vue";
 import Purchasing from "../views/Purchasing.vue";
-import PurchasingApprovals from "../views/PurchasingApprovals.vue";
 import Suppliers from "../views/Suppliers.vue";
 import Login from "../views/Login.vue";
 import Sso from "../views/Sso.vue";
@@ -63,9 +62,7 @@ const routes = [
   },
   {
     path: "/purchasing/approvals",
-    name: "PurchasingApprovals",
-    component: PurchasingApprovals,
-    meta: { requiresAuth: true, requiresPurchasing: true, requiresPurchaseAdmin: true },
+    redirect: "/purchasing",
   },
   {
     path: "/purchasing/:id/edit",
@@ -207,13 +204,6 @@ router.beforeEach(async (to, from, next) => {
 
   if (to.meta.requiresPurchasing && !canAccessPurchasing) {
     next("/");
-    return;
-  }
-
-  const isPurchaseAdmin =
-    isSuperadmin || user.role === "admin" || user.role === "management";
-  if (to.meta.requiresPurchaseAdmin && !isPurchaseAdmin) {
-    next("/purchasing");
     return;
   }
 

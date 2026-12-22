@@ -13,7 +13,6 @@ import {
   Users,
   Building2,
   ShoppingCart,
-  ClipboardCheck,
   Store,
   LayoutGrid,
   PanelLeft,
@@ -78,12 +77,6 @@ const isManagement = computed(() => user.value.role === "management");
 const isStakeholder = computed(() => user.value.role === "stakeholder");
 const isSuperadmin = computed(() => user.value.role === "superadmin");
 const isRequestor = computed(() => user.value.role === "requestor");
-const canDecidePurchase = computed(
-  () =>
-    isSuperadmin.value ||
-    user.value.role === "admin" ||
-    user.value.role === "management",
-);
 const hasFinanceModule = computed(() => {
   const mods = user.value.mods;
   if (!Array.isArray(mods)) return true; // legacy local JWT
@@ -139,12 +132,6 @@ const navItems = computed(() => {
         to: "/purchasing",
         label: t("navPurchasing"),
         icon: ShoppingCart,
-        exact: true,
-      },
-      {
-        to: "/purchasing/approvals",
-        label: t("navPurchaseApprovals"),
-        icon: ClipboardCheck,
         exact: true,
       },
       {
@@ -216,14 +203,6 @@ const navItems = computed(() => {
       icon: ShoppingCart,
       exact: true,
     });
-    if (canDecidePurchase.value) {
-      items.push({
-        to: "/purchasing/approvals",
-        label: t("navPurchaseApprovals"),
-        icon: ClipboardCheck,
-        exact: true,
-      });
-    }
     items.push({
       to: "/suppliers",
       label: t("navSuppliers"),

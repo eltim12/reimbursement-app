@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ArrowUp,
   ArrowUpDown,
+  Check,
   ChevronRight,
   Eye,
   FileDown,
@@ -1512,16 +1513,6 @@ const openDetail = (row) => {
 };
 
 const backFromDetail = () => {
-  if (route.query.from === "approvals") {
-    let query = {};
-    try {
-      query = JSON.parse(sessionStorage.getItem("whtb.purchaseApprovalsQuery") || "{}");
-    } catch {
-      query = {};
-    }
-    router.push({ name: "PurchasingApprovals", query });
-    return;
-  }
   router.push({ name: "Purchasing" });
 };
 
@@ -2680,20 +2671,23 @@ watch(
               >
                 <Button
                   v-if="canDecidePurchase && row.status === 'pending'"
+                  variant="outline"
+                  size="sm"
+                  class="h-8 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                  @click="openDecision('rejected', row)"
+                >
+                  <X class="h-4 w-4" />
+                  {{ t("rejectPurchase") }}
+                </Button>
+                <Button
+                  v-if="canDecidePurchase && row.status === 'pending'"
+                  variant="success"
                   size="sm"
                   class="h-8"
                   @click="openDecision('approved', row)"
                 >
+                  <Check class="h-4 w-4" />
                   {{ t("approvePurchase") }}
-                </Button>
-                <Button
-                  v-if="canDecidePurchase && row.status === 'pending'"
-                  variant="outline"
-                  size="sm"
-                  class="h-8"
-                  @click="openDecision('rejected', row)"
-                >
-                  {{ t("rejectPurchase") }}
                 </Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger
@@ -2861,20 +2855,23 @@ watch(
                   <div class="flex items-center justify-end gap-1">
                     <Button
                       v-if="canDecidePurchase && row.status === 'pending'"
+                      variant="outline"
+                      size="sm"
+                      class="h-8 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                      @click="openDecision('rejected', row)"
+                    >
+                      <X class="h-4 w-4" />
+                      {{ t("rejectPurchase") }}
+                    </Button>
+                    <Button
+                      v-if="canDecidePurchase && row.status === 'pending'"
+                      variant="success"
                       size="sm"
                       class="h-8"
                       @click="openDecision('approved', row)"
                     >
+                      <Check class="h-4 w-4" />
                       {{ t("approvePurchase") }}
-                    </Button>
-                    <Button
-                      v-if="canDecidePurchase && row.status === 'pending'"
-                      variant="outline"
-                      size="sm"
-                      class="h-8"
-                      @click="openDecision('rejected', row)"
-                    >
-                      {{ t("rejectPurchase") }}
                     </Button>
                     <DropdownMenu>
                       <DropdownMenuTrigger
@@ -3046,7 +3043,7 @@ watch(
           @click="backFromDetail"
         >
           <ArrowLeft class="h-4 w-4" />
-          {{ route.query.from === "approvals" ? t("navPurchaseApprovals") : t("navPurchasing") }}
+          {{ t("navPurchasing") }}
         </Button>
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
@@ -3076,20 +3073,23 @@ watch(
           <div v-if="detailItem" class="flex shrink-0 flex-wrap items-center gap-2">
             <Button
               v-if="canDecidePurchase && detailItem.status === 'pending'"
+              variant="outline"
+              size="sm"
+              class="h-8 border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+              @click="openDecision('rejected')"
+            >
+              <X class="h-4 w-4" />
+              {{ t("rejectPurchase") }}
+            </Button>
+            <Button
+              v-if="canDecidePurchase && detailItem.status === 'pending'"
+              variant="success"
               size="sm"
               class="h-8"
               @click="openDecision('approved')"
             >
+              <Check class="h-4 w-4" />
               {{ t("approvePurchase") }}
-            </Button>
-            <Button
-              v-if="canDecidePurchase && detailItem.status === 'pending'"
-              variant="outline"
-              size="sm"
-              class="h-8"
-              @click="openDecision('rejected')"
-            >
-              {{ t("rejectPurchase") }}
             </Button>
             <Button
               v-if="canManageStatus && detailItem.status !== 'received'"
@@ -3889,7 +3889,7 @@ watch(
       :title="decideStatus === 'rejected' ? t('rejectPurchaseTitle') : t('approvePurchaseTitle')"
       :description="decideStatus === 'rejected' ? t('rejectPurchaseBody') : t('approvePurchaseBody')"
       :confirm-label="decideStatus === 'rejected' ? t('rejectPurchase') : t('approvePurchase')"
-      :confirm-variant="decideStatus === 'rejected' ? 'destructive' : 'default'"
+      :confirm-variant="decideStatus === 'rejected' ? 'destructive' : 'success'"
       :loading="deciding"
       @update:open="(v) => (decideOpen = v)"
       @confirm="confirmDecision"

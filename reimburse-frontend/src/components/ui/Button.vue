@@ -35,6 +35,7 @@ const classes = computed(() =>
         props.variant === "secondary",
       "hover:bg-neutral-100 text-neutral-700": props.variant === "ghost",
       "bg-red-600 text-white hover:bg-red-700": props.variant === "destructive",
+      "bg-green-600 text-white hover:bg-green-700": props.variant === "success",
       "text-neutral-900 underline-offset-4 hover:underline":
         props.variant === "link",
       "h-11 px-4 py-2": props.size === "default",
