@@ -3211,7 +3211,6 @@ watch(
     <div
       v-if="isDetailPage"
       class="@container mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-5"
-      :class="showDecisionBar ? 'pb-28 @min-[56rem]:pb-0 sm:pb-24' : ''"
     >
       <header class="min-w-0 space-y-2">
         <Button
@@ -3526,6 +3525,7 @@ watch(
                         {{ t("rejectPurchase") }}
                       </Button>
                       <Button
+                        variant="success"
                         class="h-11 min-h-11"
                         :disabled="deciding"
                         @click="openDecision('approved', $event)"
@@ -3940,7 +3940,7 @@ watch(
 
         <div
           v-if="showDecisionBar"
-          class="sticky bottom-0 z-20 -mx-4 border-t border-neutral-200 bg-white px-4 py-3 @min-[56rem]:hidden sm:mx-0 sm:px-0"
+          class="sticky -bottom-4 z-20 -mx-4 -mb-4 border-t border-neutral-200 bg-white px-4 py-3 @min-[56rem]:hidden md:-bottom-6 md:-mx-6 md:-mb-6"
         >
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <p class="min-w-0 font-mono text-sm font-medium text-neutral-900">
@@ -3959,6 +3959,7 @@ watch(
                 {{ t("rejectPurchase") }}
               </Button>
               <Button
+                variant="success"
                 class="h-11 min-h-11"
                 :disabled="deciding"
                 @click="openDecision('approved', $event)"
@@ -4197,7 +4198,7 @@ watch(
         </Button>
         <Button
           class="h-11 w-full"
-          :variant="decideStatus === 'rejected' ? 'destructive' : 'default'"
+          :variant="decideStatus === 'rejected' ? 'destructive' : 'success'"
           :loading="deciding"
           :disabled="deciding"
           @click="confirmDecision"
