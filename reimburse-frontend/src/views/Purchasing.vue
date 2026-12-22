@@ -3034,8 +3034,8 @@ watch(
     </Dialog>
 
     <!-- Detail PO -->
-    <div v-if="isDetailPage" class="mx-auto flex w-full max-w-5xl flex-col gap-5">
-      <header class="space-y-2">
+    <div v-if="isDetailPage" class="mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-5">
+      <header class="min-w-0 space-y-2">
         <Button
           variant="ghost"
           size="sm"
@@ -3046,10 +3046,10 @@ watch(
           {{ t("navPurchasing") }}
         </Button>
         <div class="flex flex-wrap items-start justify-between gap-3">
-          <div class="min-w-0">
+          <div class="min-w-0 flex-1">
             <h1 class="text-2xl font-semibold tracking-tight text-neutral-900">
               <span v-if="detailItem" class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span class="font-mono tracking-tight">{{ detailItem.po_code }}</span>
+                <span class="break-all font-mono tracking-tight">{{ detailItem.po_code }}</span>
                 <span class="flex flex-wrap items-center gap-1.5">
                   <Badge :class="statusBadgeClass(detailItem.status)">
                     {{ labelStatus(detailItem.status) }}
@@ -3066,11 +3066,11 @@ watch(
               />
               <span v-else>{{ t("navPurchasing") }}</span>
             </h1>
-            <p v-if="detailItem" class="mt-1 text-sm text-neutral-500">
+            <p v-if="detailItem" class="mt-1 break-words text-sm text-neutral-500">
               {{ detailPartyLine(detailItem) }}
             </p>
           </div>
-          <div v-if="detailItem" class="flex shrink-0 flex-wrap items-center gap-2">
+          <div v-if="detailItem" class="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
             <Button
               v-if="canDecidePurchase && detailItem.status === 'pending'"
               variant="outline"
@@ -3134,8 +3134,8 @@ watch(
       </div>
 
       <template v-else-if="detailItem">
-        <Tabs :model-value="detailTab" @update:model-value="setDetailTab">
-          <TabsList>
+        <Tabs :model-value="detailTab" class="min-w-0" @update:model-value="setDetailTab">
+          <TabsList class="max-w-full overflow-x-auto">
             <TabsTrigger value="detail">{{ t("poTabDetail") }}</TabsTrigger>
             <TabsTrigger value="logistics">
               {{ t("poTabLogistics") }}
@@ -3152,8 +3152,8 @@ watch(
           </TabsList>
 
           <TabsContent value="detail" class="mt-3 flex flex-col gap-4">
-        <div class="grid gap-4 md:grid-cols-2">
-          <Card>
+        <div class="grid min-w-0 gap-4 md:grid-cols-2">
+          <Card class="min-w-0">
             <CardHeader>
               <CardTitle>{{ t("barangMasukDokumen") }}</CardTitle>
             </CardHeader>
@@ -3198,7 +3198,7 @@ watch(
             </CardContent>
           </Card>
 
-          <Card>
+          <Card class="min-w-0">
             <CardHeader>
               <CardTitle>{{ t("barangMasukPihak") }}</CardTitle>
             </CardHeader>
@@ -3206,7 +3206,7 @@ watch(
               <FactGrid>
                 <Fact :label="t('requestor')" wide>
                   <span class="font-medium">{{ detailItem.requestor_name || "—" }}</span>
-                  <span v-if="detailItem.requestor_email" class="block text-xs text-neutral-500">
+                  <span v-if="detailItem.requestor_email" class="block break-all text-xs text-neutral-500">
                     {{ detailItem.requestor_email }}
                   </span>
                 </Fact>
@@ -3228,7 +3228,7 @@ watch(
           </Card>
         </div>
 
-        <Card id="items">
+        <Card id="items" class="min-w-0">
           <CardHeader>
             <CardTitle class="flex flex-wrap items-center gap-2">
               {{ t("items") }}
@@ -3238,7 +3238,7 @@ watch(
             </CardTitle>
           </CardHeader>
           <CardContent class="px-0">
-            <div class="overflow-x-auto">
+            <div class="max-w-full overflow-x-auto">
             <table class="w-full min-w-[40rem] text-left text-sm">
               <thead class="text-xs text-neutral-500">
                 <tr class="border-b border-neutral-200">
@@ -3355,7 +3355,7 @@ watch(
           <section
             v-for="doc in linkedIncomingDocs"
             :key="doc.id"
-            class="flex flex-col gap-4"
+            class="flex min-w-0 flex-col gap-4"
           >
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-3">
@@ -3553,7 +3553,7 @@ watch(
                 </CardTitle>
               </CardHeader>
               <CardContent class="px-0">
-                <div v-if="doc.items?.length" class="overflow-x-auto">
+                <div v-if="doc.items?.length" class="max-w-full overflow-x-auto">
                   <table class="w-full min-w-[32rem] text-left text-sm">
                     <thead class="text-xs text-neutral-500">
                       <tr class="border-b border-neutral-200">
@@ -3599,6 +3599,7 @@ watch(
 
         <Card
           v-if="detailTab === 'detail' && canCommercial && (detailItem.workflow_linked || detailItem.delivery_status)"
+          class="min-w-0"
         >
           <CardHeader>
             <CardTitle>{{ t("supplierInvoice") }}</CardTitle>
@@ -3692,6 +3693,7 @@ watch(
         </Card>
         <Card
           v-if="detailTab === 'detail' && canFullEdit && detailItem.items?.some((item) => item.status === 'approved')"
+          class="min-w-0"
         >
           <CardHeader>
             <CardTitle>{{ t("placeOrder") }}</CardTitle>
