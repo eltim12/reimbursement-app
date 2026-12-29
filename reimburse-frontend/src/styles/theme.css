@@ -89,7 +89,18 @@
 
 * {
   box-sizing: border-box;
+}
+
+/* Unlayered rules beat Tailwind utilities, so the shadcn Tabs trigger is
+   excluded here and gets its default border color in the base layer. */
+*:not([data-slot="tabs-trigger"]) {
   border-color: var(--color-border);
+}
+
+@layer base {
+  [data-slot="tabs-trigger"] {
+    border-color: var(--color-border);
+  }
 }
 
 html {
