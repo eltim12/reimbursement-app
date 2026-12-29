@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const {
   canReviewPurchase,
+  canOverridePurchaseLocks,
   sortPurchaseOrders,
   filterPurchaseOrders,
   paginatePurchaseOrders,
@@ -53,6 +54,14 @@ const orders = [
     items: [{ item_name: "Pulpen", quantity: 26 }],
   },
 ];
+
+test("management can override purchase status and edit locks", () => {
+  assert.equal(canOverridePurchaseLocks(management), true);
+  assert.equal(canOverridePurchaseLocks(admin), false);
+  assert.equal(canOverridePurchaseLocks(finance), false);
+  assert.equal(canOverridePurchaseLocks({ role: "superadmin" }), false);
+  assert.equal(canOverridePurchaseLocks({ role: "requestor" }), false);
+});
 
 test("admin and management can review a pending request", () => {
   assert.equal(canReviewPurchase(admin, orders[0], isSuperadmin), true);

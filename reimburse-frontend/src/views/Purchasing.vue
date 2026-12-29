@@ -121,6 +121,7 @@ const isStakeholder = computed(
   () => currentUser.value.role === "stakeholder",
 );
 const isRequestor = computed(() => currentUser.value.role === "requestor");
+const isManagement = computed(() => currentUser.value.role === "management");
 const canDecidePurchase = computed(
   () =>
     isSuperadmin.value ||
@@ -645,7 +646,8 @@ const showStatusModal = ref(false);
 
 const canEditRow = (row) => {
   if (isStakeholder.value) return false;
-  if (!row || row.status === "received") return false;
+  if (!row) return false;
+  if (row.status === "received" && !isManagement.value) return false;
   if (canFullEdit.value) return true;
   return (
     (row.requestor_id === currentUser.value.id ||
@@ -664,7 +666,7 @@ const orderStatusChoices = computed(() => {
   const linked = (detailItem.value?.items || []).some(
     (item) => Number(item.workflow_linked) === 1 && item.fulfillment_type !== "service",
   );
-  const base = linked
+  const base = linked && !isManagement.value
     ? itemStatusItems.value.filter((item) => item.value !== "received")
     : itemStatusItems.value;
   return statusChoicesFor(base, detailStatus.value);
@@ -672,7 +674,9 @@ const orderStatusChoices = computed(() => {
 
 const choicesForItem = (row) => {
   const base =
-    Number(row?.workflow_linked) === 1 && row?.fulfillment_type !== "service"
+    Number(row?.workflow_linked) === 1 &&
+    row?.fulfillment_type !== "service" &&
+    !isManagement.value
       ? itemStatusItems.value.filter((item) => item.value !== "received")
       : itemStatusItems.value;
   return statusChoicesFor(base, row?.status);
@@ -681,6 +685,7 @@ const choicesForItem = (row) => {
 const DECISION_STATUSES = new Set(["approved", "rejected"]);
 
 function statusChoicesFor(items, current) {
+  if (isManagement.value) return items;
   return items.filter(
     (item) => !DECISION_STATUSES.has(item.value) || item.value === current,
   );
@@ -694,12 +699,9 @@ function canReviewRow(row) {
 
 const canUpdateOperationalStatus = computed(() => {
   const status = detailItem.value?.status;
-  return (
-    canManageStatus.value &&
-    !!status &&
-    status !== "pending" &&
-    status !== "received"
-  );
+  if (!canManageStatus.value || !status) return false;
+  if (isManagement.value) return true;
+  return status !== "pending" && status !== "received";
 });
 
 const showDecisionBar = computed(
@@ -1404,7 +1406,7 @@ function hydrateEditForm(row) {
 }
 
 const openEdit = (row) => {
-  if (row.status === "received") {
+  if (row.status === "received" && !isManagement.value) {
     openDetail(row);
     return;
   }
@@ -1423,7 +1425,10 @@ async function prepareEdit(id) {
       throw new Error(response.error || t("failedToLoadPurchasing"));
     }
     const row = response.order;
-    if (row.status === "received" || (isRequestor.value && row.status !== "pending")) {
+    if (
+      (row.status === "received" && !isManagement.value) ||
+      (isRequestor.value && row.status !== "pending")
+    ) {
       await router.replace({
         name: "PurchasingDetail",
         params: { id: String(id) },

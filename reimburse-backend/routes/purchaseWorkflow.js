@@ -14,7 +14,7 @@ const invoiceDir = path.join(__dirname, "..", "private", "invoices");
 function hasCommercial(user) {
   if (!user) return false;
   if (user.purchasing_commercial) return true;
-  return ["finance", "admin", "superadmin"].includes(user.role);
+  return ["finance", "admin", "superadmin", "management"].includes(user.role);
 }
 
 function present(order, user) {

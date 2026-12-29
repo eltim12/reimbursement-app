@@ -13,6 +13,11 @@ function canReviewPurchase(user, order, isSuperadmin) {
   return canDecidePurchase(user, isSuperadmin) && order?.status === "pending";
 }
 
+/** Management can change any PO status and any PO data, regardless of the current status. */
+function canOverridePurchaseLocks(user) {
+  return user?.role === "management";
+}
+
 function urgencyRank(urgency) {
   return URGENCY_RANK[urgency] || 0;
 }
@@ -103,6 +108,7 @@ function remainingItemCount(items) {
 module.exports = {
   canDecidePurchase,
   canReviewPurchase,
+  canOverridePurchaseLocks,
   urgencyRank,
   sortPurchaseOrders,
   matchesPurchaseSearch,

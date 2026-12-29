@@ -246,7 +246,7 @@ module.exports = function registerPurchasingRoutes({
    */
   function normalizeItems(
     rawItems,
-    { forCreate = false, lockedCategory = null } = {},
+    { forCreate = false, lockedCategory = null, skipReceivedCheck = false } = {},
   ) {
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
       return { error: "At least one item is required" };
@@ -288,7 +288,7 @@ module.exports = function registerPurchasingRoutes({
         };
       }
 
-      if (!forCreate) {
+      if (!forCreate && !skipReceivedCheck) {
         const err = validateReceivedFields(
           status,
           received_proof_image,
@@ -1070,10 +1070,12 @@ module.exports = function registerPurchasingRoutes({
         let received_note = existing.received_note || "";
         let received_at = existing.received_at;
 
+        const overrideLocks = purchaseList.canOverridePurchaseLocks(req.user);
+
         // Content items (owner or full edit) — skip during status-only updates
         if (
           Array.isArray(req.body.items) &&
-          existing.status !== "received" &&
+          (existing.status !== "received" || overrideLocks) &&
           req.body.statusScope !== "order" &&
           req.body.statusScope !== "items"
         ) {
@@ -1099,7 +1101,10 @@ module.exports = function registerPurchasingRoutes({
             : CATEGORIES.includes(req.body.category)
               ? req.body.category
               : null;
-          const normalized = normalizeItems(incoming, { lockedCategory });
+          const normalized = normalizeItems(incoming, {
+            lockedCategory,
+            skipReceivedCheck: overrideLocks,
+          });
           if (normalized.error) {
             return res
               .status(400)
@@ -1116,28 +1121,30 @@ module.exports = function registerPurchasingRoutes({
 
         // Status updates (full edit only)
         if (fullEdit) {
-          const linkedInventory = (existing.items || []).filter(
-            (item) => Number(item.workflow_linked) === 1 && item.fulfillment_type !== "service",
-          );
-          if (req.body.status === "received" && linkedInventory.length) {
-            return res.status(400).json({
-              success: false,
-              error: "Linked PO lines are received in Logistics",
-            });
-          }
-          if (req.body.statusScope === "items" && Array.isArray(req.body.itemStatuses)) {
-            for (const row of req.body.itemStatuses) {
-              const prev = existing.items.find((item) => item.id === Number(row.id));
-              if (
-                row.status === "received" &&
-                prev &&
-                Number(prev.workflow_linked) === 1 &&
-                prev.fulfillment_type !== "service"
-              ) {
-                return res.status(400).json({
-                  success: false,
-                  error: "Linked PO lines are received in Logistics",
-                });
+          if (!overrideLocks) {
+            const linkedInventory = (existing.items || []).filter(
+              (item) => Number(item.workflow_linked) === 1 && item.fulfillment_type !== "service",
+            );
+            if (req.body.status === "received" && linkedInventory.length) {
+              return res.status(400).json({
+                success: false,
+                error: "Linked PO lines are received in Logistics",
+              });
+            }
+            if (req.body.statusScope === "items" && Array.isArray(req.body.itemStatuses)) {
+              for (const row of req.body.itemStatuses) {
+                const prev = existing.items.find((item) => item.id === Number(row.id));
+                if (
+                  row.status === "received" &&
+                  prev &&
+                  Number(prev.workflow_linked) === 1 &&
+                  prev.fulfillment_type !== "service"
+                ) {
+                  return res.status(400).json({
+                    success: false,
+                    error: "Linked PO lines are received in Logistics",
+                  });
+                }
               }
             }
           }
@@ -1162,7 +1169,8 @@ module.exports = function registerPurchasingRoutes({
             }
             if (
               (req.body.status === "approved" || req.body.status === "rejected") &&
-              existing.status !== "pending"
+              existing.status !== "pending" &&
+              !overrideLocks
             ) {
               return res.status(409).json({
                 success: false,
