@@ -20,6 +20,7 @@ const {
   refreshResolvedProposal,
 } = require("../services/catalogIdentity");
 const { compressAndSaveImage } = require("../utils/imageCompression");
+const { sanitizeItemName } = require("../utils/itemName");
 
 module.exports = function registerPurchasingRoutes({
   app,
@@ -265,7 +266,9 @@ module.exports = function registerPurchasingRoutes({
     const items = [];
     for (let i = 0; i < rawItems.length; i += 1) {
       const raw = rawItems[i] || {};
-      const item_name = String(raw.item_name || "").trim();
+      const item_name = String(raw.stock_sku || "").trim()
+        ? String(raw.item_name || "").trim()
+        : sanitizeItemName(raw.item_name);
       const quantity = Number(raw.quantity);
       const unit = String(raw.unit || "pcs").trim() || "pcs";
       const note = String(raw.note || "").trim();

@@ -383,7 +383,7 @@ function registerPurchaseWorkflow({
       // marked "ordered" before the workflow existed. The first receipt adopts them.
       const [rows] = await db.query(
         `SELECT o.id AS order_id, o.po_code, o.company_id, o.destination_site,
-                o.category AS order_category, o.note AS order_note,
+                o.status AS order_status, o.category AS order_category, o.note AS order_note,
                 r.name AS requestor_name, r.email AS requestor_email,
                 poi.*
          FROM purchasing_order_items poi
@@ -421,6 +421,8 @@ function registerPurchaseWorkflow({
             requestor: row.requestor_name || row.requestor_email || "",
             category: row.order_category || row.category || "",
             note: row.order_note || "",
+            status: row.order_status || "ordered",
+            receivable: true,
             lines: [],
           });
         }
@@ -434,11 +436,60 @@ function registerPurchaseWorkflow({
           accepted: flowLine.acceptedQty,
           outstanding: flow.outstanding(flowLine),
           cancelled: flowLine.cancelledQty,
+          picture: row.picture || "",
+          note: row.note || "",
         });
       }
       const orders = [...grouped.values()].filter((order) => order.lines.length);
-      // Matches that cannot be received yet (not ordered, or already received), so
-      // the search can say why instead of showing nothing.
+      const [approvedRows] = await db.query(
+        `SELECT o.id AS order_id, o.po_code, o.company_id, o.destination_site,
+                o.status AS order_status, o.category AS order_category, o.note AS order_note,
+                r.name AS requestor_name, r.email AS requestor_email,
+                poi.*
+         FROM purchasing_order_items poi
+         JOIN purchasing_orders o ON o.id = poi.order_id
+         LEFT JOIN users r ON r.id = o.requestor_id
+         WHERE o.status = 'approved'
+           AND poi.fulfillment_type IN ('inventory', 'direct_use')
+           ${search}
+         ORDER BY o.id DESC, poi.sort_order ASC`,
+        params,
+      );
+      const found = new Set(orders.map((order) => Number(order.id)));
+      const approved = new Map();
+      for (const row of approvedRows) {
+        if (found.has(Number(row.order_id))) continue;
+        if (!approved.has(row.order_id)) {
+          approved.set(row.order_id, {
+            id: row.order_id,
+            poCode: row.po_code,
+            companyId: row.company_id,
+            supplier: row.supplier || "",
+            destination: row.destination_site || "",
+            requestor: row.requestor_name || row.requestor_email || "",
+            category: row.order_category || row.category || "",
+            note: row.order_note || "",
+            status: "approved",
+            receivable: false,
+            lines: [],
+          });
+        }
+        approved.get(row.order_id).lines.push({
+          id: row.id,
+          itemName: row.item_name,
+          sku: row.stock_sku || "",
+          unit: row.unit,
+          fulfillment: row.fulfillment_type,
+          ordered: Number(row.quantity || 0),
+          accepted: 0,
+          outstanding: 0,
+          cancelled: 0,
+          picture: row.picture || "",
+          note: row.note || "",
+        });
+      }
+      orders.push(...[...approved.values()].filter((order) => order.lines.length));
+      // Matches that cannot be received yet, so the search can say why.
       let unavailable = [];
       if (q) {
         const [others] = await db.query(
@@ -450,9 +501,9 @@ function registerPurchaseWorkflow({
            LIMIT 20`,
           orderParams,
         );
-        const found = new Set(orders.map((order) => Number(order.id)));
+        const listed = new Set(orders.map((order) => Number(order.id)));
         unavailable = others
-          .filter((row) => !found.has(Number(row.id)))
+          .filter((row) => !listed.has(Number(row.id)))
           .slice(0, 8)
           .map((row) => ({
             id: row.id,

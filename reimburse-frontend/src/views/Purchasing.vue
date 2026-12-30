@@ -76,6 +76,7 @@ import {
   translateBilingualZhId,
   translateToLocale,
 } from "@/utils/translator";
+import { sanitizeItemName } from "@/utils/itemName";
 import { exportPurchaseOrderPdf } from "@/utils/purchaseOrderPdf";
 import {
   resolveWarehouseUnit,
@@ -1170,7 +1171,7 @@ const onItemNamePick = async (value) => {
   itemDraft.value.catalog_status = "legacy";
   itemDraft.value.proposal = null;
   itemDraft.value.proposal_id = "";
-  itemDraft.value.item_name = value;
+  itemDraft.value.item_name = sanitizeItemName(value);
   if (hadSku) {
     itemDraft.value.picture = null;
     itemDraft.value.pictureFile = null;
@@ -1367,6 +1368,9 @@ function confirmItemDialog() {
   itemDialogErrors.value = errors;
   if (Object.keys(errors).length) return;
 
+  if (!itemDraft.value.stock_sku) {
+    itemDraft.value.item_name = sanitizeItemName(itemDraft.value.item_name);
+  }
   const row = cloneItem(itemDraft.value);
   if (supplierMode.value === "all") row.supplier = sharedSupplier.value;
   if (itemDialogIndex.value == null) {
@@ -2025,7 +2029,7 @@ const save = async () => {
       let note = String(item.note || "").trim();
       const official = Boolean(item.stock_sku) || item.catalog_status === "linked";
       if (item_name && !official) {
-        item_name = await translateBilingualZhId(item_name);
+        item_name = sanitizeItemName(await translateBilingualZhId(item_name));
       }
       if (note) note = await translateBilingualZhId(note);
 

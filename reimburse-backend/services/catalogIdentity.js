@@ -2,6 +2,7 @@ const {
   lookupWarehouseItemBySku,
   warehouseProposalRequest,
 } = require("../utils/warehouseItems");
+const { sanitizeItemName } = require("../utils/itemName");
 
 function officialName(item) {
   const id = String(item.name_id || "").trim();
@@ -76,7 +77,7 @@ async function applyCatalogIdentity(items, { existingItems = [], allowLegacy = f
       item.stock_sku = null;
       item.catalog_item_id = null;
       item.catalog_status = "proposed";
-      item.item_name = proposal.proposed_name;
+      item.item_name = sanitizeItemName(proposal.proposed_name);
       item.unit = proposal.requested_unit;
       item.proposal = {
         ...proposal,
@@ -90,6 +91,7 @@ async function applyCatalogIdentity(items, { existingItems = [], allowLegacy = f
       return { error: `Item #${i + 1}: name is required`, status: 400 };
     }
 
+    item.item_name = sanitizeItemName(item.item_name);
     item.stock_sku = null;
     item.catalog_item_id = null;
     item.catalog_status =
