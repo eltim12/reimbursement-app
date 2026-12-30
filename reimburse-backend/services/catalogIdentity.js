@@ -72,34 +72,34 @@ async function applyCatalogIdentity(items, { existingItems = [], allowLegacy = f
       continue;
     }
 
-    if (proposal && proposal.proposed_name && proposal.requested_unit && proposal.specification) {
+    if (proposal && proposal.proposed_name && proposal.requested_unit) {
       item.stock_sku = null;
       item.catalog_item_id = null;
       item.catalog_status = "proposed";
       item.item_name = proposal.proposed_name;
       item.unit = proposal.requested_unit;
-      item.proposal = proposal;
+      item.proposal = {
+        ...proposal,
+        specification: proposal.specification || String(item.note || "").trim(),
+      };
       next.push(item);
       continue;
     }
 
-    const legacy =
-      allowLegacy &&
-      prev &&
-      !String(prev.stock_sku || "").trim() &&
-      (!prev.catalog_status || prev.catalog_status === "legacy");
-    if (legacy) {
-      item.catalog_status = prev.catalog_status || "legacy";
-      item.proposal_id = prev.proposal_id || null;
-      item.catalog_item_id = prev.catalog_item_id || null;
-      next.push(item);
-      continue;
+    if (!String(item.item_name || "").trim()) {
+      return { error: `Item #${i + 1}: name is required`, status: 400 };
     }
 
-    return {
-      error: `Item #${i + 1}: choose a warehouse item or submit a new-item proposal`,
-      status: 400,
-    };
+    item.stock_sku = null;
+    item.catalog_item_id = null;
+    item.catalog_status =
+      allowLegacy && prev && (!prev.catalog_status || prev.catalog_status === "legacy")
+        ? prev.catalog_status || "legacy"
+        : "legacy";
+    item.proposal_id = null;
+    item.official_name_id = null;
+    item.official_name_zh = null;
+    next.push(item);
   }
   return { items: next };
 }
@@ -123,7 +123,7 @@ async function saveLineProposal({
       poCode: poCode || null,
       proposedName: line.proposal.proposed_name,
       requestedUnit: line.proposal.requested_unit,
-      specification: line.proposal.specification,
+      specification: line.proposal.specification || line.note || "",
       note: line.proposal.note || null,
       photoUrl: line.proposal.photo_url || line.picture || null,
       requesterName,

@@ -149,7 +149,7 @@ const onSearchKeydown = (e) => {
   } else if (e.key === "Enter") {
     e.preventDefault();
     const item = visibleItems.value[highlight.value];
-    if (item && !item.created) selectItem(item.value);
+    if (item) selectItem(item.value);
   } else if (e.key === "Escape") {
     open.value = false;
   }
