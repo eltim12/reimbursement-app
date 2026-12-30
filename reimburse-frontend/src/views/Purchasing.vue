@@ -214,6 +214,9 @@ function emptyItem() {
     existingPicture: [],
     picture: null,
     stock_sku: "",
+    catalog_status: "",
+    proposal_id: "",
+    proposal: null,
     supplier: "",
   };
 }
@@ -1062,6 +1065,12 @@ const draftNameInLocale = computed(() => {
 const stockName = (s) =>
   locale.value === "zh" ? s.name_zh || s.name_id : s.name_id;
 
+const catalogPhotoUrl = (path) => {
+  if (!path) return "";
+  const base = String(api.defaults?.baseURL || "").replace(/\/$/, "");
+  return `${base}/purchasing/stock-items/photo?path=${encodeURIComponent(path)}`;
+};
+
 const stockComboItems = computed(() => {
   const seen = new Set();
   const list = [];
@@ -1072,6 +1081,9 @@ const stockComboItems = computed(() => {
       value: s.sku,
       label: stockName(s),
       sku: s.sku,
+      model: s.description || s.description_zh || "",
+      unit: locale.value === "zh" ? s.unit_zh || s.unit : s.unit,
+      image: s.thumb || "",
       stockText: `${t("stockOnHand")} ${s.stock} · min ${s.min_stock}`,
     });
   };
@@ -1111,7 +1123,18 @@ const loadStockItems = async (search = "") => {
     if (response.success) {
       stockAvailable.value = response.available !== false;
       stockOptions.value = response.items || [];
-      for (const s of stockOptions.value) stockCache.value[s.sku] = s;
+      for (const s of stockOptions.value) {
+        stockCache.value[s.sku] = s;
+        if (s.photo_url && !s.thumb) {
+          api
+            .fetchPurchasingStockPhoto(s.photo_url)
+            .then((blob) => {
+              s.thumb = URL.createObjectURL(blob);
+              stockCache.value[s.sku] = { ...s };
+            })
+            .catch(() => {});
+        }
+      }
     }
   } catch {
     stockAvailable.value = false;
@@ -1127,25 +1150,82 @@ const itemNameComboValue = computed(() => {
   return name || null;
 });
 
-/** Warehouse hit keeps the SKU. Any other value is a new item name. */
+const replacingItem = ref(false);
+const proposalMode = ref(false);
+const replaceSnapshot = ref(null);
+const proposalMatches = ref([]);
+const linkTarget = ref(null);
+const linkSku = ref("");
+
+/** Only a catalog hit can fill the line. Typed text never becomes a new item. */
 const onItemNamePick = async (value) => {
-  if (!value) {
-    itemDraft.value.stock_sku = "";
-    itemDraft.value.item_name = "";
-    return;
-  }
+  if (!value) return;
   if (stockCache.value[value]) {
     await pickStockItem(itemDraft.value, value);
-    return;
+    replacingItem.value = false;
+    proposalMode.value = false;
+    replaceSnapshot.value = null;
   }
-  const hadSku = Boolean(itemDraft.value.stock_sku);
+};
+
+const startReplaceItem = () => {
+  replaceSnapshot.value = cloneItem(itemDraft.value);
+  replacingItem.value = true;
+};
+
+const cancelReplaceItem = () => {
+  if (replaceSnapshot.value) itemDraft.value = cloneItem(replaceSnapshot.value);
+  replacingItem.value = false;
+  replaceSnapshot.value = null;
+};
+
+const startProposal = async () => {
+  proposalMode.value = true;
+  replacingItem.value = false;
   itemDraft.value.stock_sku = "";
-  itemDraft.value.item_name = value;
-  if (hadSku) {
-    itemDraft.value.picture = null;
-    itemDraft.value.pictureFile = null;
-    itemDraft.value.existingPicture = [];
+  itemDraft.value.catalog_status = "proposed";
+  if (!itemDraft.value.proposal) {
+    itemDraft.value.proposal = {
+      proposed_name: "",
+      requested_unit: itemDraft.value.unit || "",
+      specification: "",
+      note: "",
+    };
   }
+  const q = String(itemDraft.value.proposal?.proposed_name || itemDraft.value.item_name || "").trim();
+  if (q) {
+    await loadStockItems(q);
+    proposalMatches.value = stockOptions.value.slice(0, 5);
+  } else {
+    proposalMatches.value = [];
+  }
+};
+
+const openLinkCatalog = async (item) => {
+  linkTarget.value = item;
+  linkSku.value = "";
+  await loadStockItems(item.item_name || "");
+};
+
+const confirmLinkCatalog = async () => {
+  if (!detailItem.value || !linkTarget.value || !linkSku.value) return;
+  try {
+    const response = await api.linkPurchaseCatalogItem(detailItem.value.id, linkTarget.value.id, linkSku.value);
+    if (response.success) {
+      detailItem.value = response.order;
+      linkTarget.value = null;
+      showToast(t("linkCatalogItem"), "success");
+    }
+  } catch (error) {
+    showToast(error.response?.data?.error || t("failedToSavePurchasing"), "error");
+  }
+};
+
+const applyProposalMatch = async (sku) => {
+  await pickStockItem(itemDraft.value, sku);
+  proposalMode.value = false;
+  itemDraft.value.catalog_status = "linked";
+  itemDraft.value.proposal = null;
 };
 
 /** Fill name, unit, spec note, supplier, and picture from the chosen warehouse item. */
@@ -1157,6 +1237,9 @@ const pickStockItem = async (item, sku) => {
   const found = stockCache.value[sku];
   if (!found) return;
   item.stock_sku = sku;
+  item.catalog_status = "linked";
+  item.proposal = null;
+  item.proposal_id = "";
   item.item_name = warehouseBilingualName(found.name_id, found.name_zh);
   item.unit = resolveWarehouseUnit(found.unit, warehouseUnits.value)?.id
     || resolveWarehouseUnit(found.unit_zh, warehouseUnits.value)?.id
@@ -1283,6 +1366,12 @@ function openAddItemDialog() {
   itemDraft.value = row;
   itemDialogErrors.value = {};
   itemDialogOpen.value = true;
+  replacingItem.value = false;
+  proposalMode.value = false;
+  replaceSnapshot.value = null;
+  if (!itemDraft.value.proposal) {
+    itemDraft.value.proposal = { proposed_name: "", requested_unit: itemDraft.value.unit, specification: "", note: "" };
+  }
   void loadStockItems();
   void loadSupplierSuggestions();
 }
@@ -1294,6 +1383,17 @@ function openEditItemDialog(index) {
   itemDraft.value = cloneItem(current);
   itemDialogErrors.value = {};
   itemDialogOpen.value = true;
+  replacingItem.value = false;
+  proposalMode.value = current.catalog_status === "proposed" || current.catalog_status === "needs_info";
+  replaceSnapshot.value = null;
+  if (!itemDraft.value.proposal) {
+    itemDraft.value.proposal = {
+      proposed_name: current.item_name || "",
+      requested_unit: current.unit || "",
+      specification: current.note || "",
+      note: "",
+    };
+  }
   void loadStockItems();
   void loadSupplierSuggestions();
 }
@@ -1304,7 +1404,18 @@ function closeItemDialog() {
 
 function confirmItemDialog() {
   const errors = {};
-  if (!String(itemDraft.value.item_name || "").trim()) {
+  if (proposalMode.value) {
+    const proposal = itemDraft.value.proposal || {};
+    if (!String(proposal.proposed_name || "").trim()) errors.name = t("proposalNameRequired");
+    if (!String(proposal.requested_unit || itemDraft.value.unit || "").trim()) errors.unit = t("unitRequired");
+    if (!String(proposal.specification || "").trim()) errors.spec = t("proposalSpecRequired");
+    itemDraft.value.item_name = String(proposal.proposed_name || "").trim();
+    itemDraft.value.unit = proposal.requested_unit || itemDraft.value.unit;
+    itemDraft.value.catalog_status = "proposed";
+    itemDraft.value.stock_sku = "";
+  } else if (!String(itemDraft.value.stock_sku || "").trim() && itemDraft.value.catalog_status !== "legacy") {
+    errors.name = t("catalogItemRequired");
+  } else if (!String(itemDraft.value.item_name || "").trim()) {
     errors.name = t("itemNameRequired");
   }
   if (!Number(itemDraft.value.quantity) || Number(itemDraft.value.quantity) <= 0) {
@@ -1389,6 +1500,9 @@ function hydrateEditForm(row) {
         : [],
       picture: item.picture || null,
       stock_sku: item.stock_sku || "",
+      catalog_status: item.catalog_status || (item.stock_sku ? "linked" : "legacy"),
+      proposal_id: item.proposal_id || "",
+      proposal: item.proposal || null,
       supplier: item.supplier || "",
     })),
     received_note: row.received_note || "",
@@ -1967,7 +2081,10 @@ const save = async () => {
     for (const item of items) {
       let item_name = String(item.item_name || "").trim();
       let note = String(item.note || "").trim();
-      if (item_name) item_name = await translateBilingualZhId(item_name);
+      const official = Boolean(item.stock_sku) || item.catalog_status === "linked";
+      if (item_name && !official && item.catalog_status !== "proposed") {
+        item_name = await translateBilingualZhId(item_name);
+      }
       if (note) note = await translateBilingualZhId(note);
 
       let picture = item.picture || null;
@@ -1991,6 +2108,9 @@ const save = async () => {
         note,
         picture,
         stock_sku: item.stock_sku || "",
+        catalog_status: item.catalog_status || "",
+        proposal_id: item.proposal_id || "",
+        proposal: item.proposal || null,
         supplier: String(item.supplier || "").trim(),
       });
     }
@@ -2495,22 +2615,93 @@ watch(
             {{ t("itemName") }}
             <span class="text-red-600">*</span>
           </FieldLabel>
-          <Combobox
-            :model-value="itemNameComboValue"
-            :items="stockComboItems"
-            :placeholder="t('itemNamePlaceholder')"
-            :search-placeholder="t('stockItemSearch')"
-            :empty-text="t('stockItemEmpty')"
-            :create-label="t('stockItemNew')"
-            :loading="stockLoading"
-            :disabled="stockPhotoBusy"
-            :invalid="Boolean(itemDialogErrors.name)"
-            show-clear
-            remote
-            creatable
-            @update:model-value="(v) => onItemNamePick(v)"
-            @search="(q) => loadStockItems(q)"
-          />
+          <div
+            v-if="itemDraft.stock_sku && !replacingItem && !proposalMode"
+            class="rounded-lg border border-neutral-200 px-3 py-3"
+          >
+            <div class="flex items-start gap-3">
+              <img
+                v-if="stockFor(itemDraft)?.thumb"
+                :src="stockFor(itemDraft).thumb"
+                alt=""
+                class="size-12 rounded-md border border-neutral-200 object-cover"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="font-medium">{{ draftNameInLocale }}</div>
+                <div v-if="stockFor(itemDraft)?.description" class="text-xs font-medium text-neutral-800">
+                  {{ stockFor(itemDraft).description }}
+                </div>
+                <div class="mt-1 font-mono text-xs text-neutral-500">{{ itemDraft.stock_sku }}</div>
+                <div class="text-xs text-neutral-500">{{ itemDraft.unit }}</div>
+              </div>
+            </div>
+            <Button type="button" variant="outline" size="sm" class="mt-3" @click="startReplaceItem">
+              {{ t("replaceCatalogItem") }}
+            </Button>
+          </div>
+          <div v-else-if="proposalMode" class="grid gap-3">
+            <Field>
+              <FieldLabel>{{ t("proposalName") }}</FieldLabel>
+              <Input v-model="itemDraft.proposal.proposed_name" />
+            </Field>
+            <Field>
+              <FieldLabel>{{ t("proposalSpec") }}</FieldLabel>
+              <Input v-model="itemDraft.proposal.specification" />
+              <FieldError v-if="itemDialogErrors.spec">{{ itemDialogErrors.spec }}</FieldError>
+            </Field>
+            <div v-if="proposalMatches.length" class="rounded-lg border border-neutral-200 p-3">
+              <p class="text-xs text-neutral-500">{{ t("proposalMatches") }}</p>
+              <button
+                v-for="match in proposalMatches"
+                :key="match.sku"
+                type="button"
+                class="mt-2 flex w-full items-start justify-between gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-neutral-100"
+                @click="applyProposalMatch(match.sku)"
+              >
+                <span>
+                  <span class="font-medium">{{ stockName(match) }}</span>
+                  <span class="mt-0.5 block font-mono text-xs text-neutral-500">{{ match.sku }}</span>
+                </span>
+                <span class="text-xs">{{ t("useExistingItem") }}</span>
+              </button>
+            </div>
+            <p class="text-xs text-amber-800">{{ t("proposalPending") }}</p>
+            <Button type="button" variant="ghost" size="sm" @click="proposalMode = false">
+              {{ t("backToCatalog") }}
+            </Button>
+          </div>
+          <template v-else>
+            <Combobox
+              :model-value="itemDraft.stock_sku || null"
+              :items="stockComboItems"
+              :placeholder="t('itemNamePlaceholder')"
+              :search-placeholder="t('stockItemSearch')"
+              :empty-text="stockAvailable ? t('stockItemEmpty') : t('stockItemUnavailable')"
+              :loading="stockLoading"
+              :disabled="stockPhotoBusy"
+              :invalid="Boolean(itemDialogErrors.name)"
+              remote
+              @update:model-value="(v) => onItemNamePick(v)"
+              @search="(q) => loadStockItems(q)"
+            />
+            <div v-if="replacingItem" class="flex gap-2">
+              <Button type="button" variant="outline" size="sm" @click="cancelReplaceItem">
+                {{ t("cancel") }}
+              </Button>
+            </div>
+            <p v-if="!stockAvailable" class="text-xs text-amber-700">
+              {{ t("stockItemUnavailable") }}
+              <Button type="button" variant="outline" size="sm" class="ml-2" @click="loadStockItems()">
+                {{ t("retryCatalog") }}
+              </Button>
+            </p>
+            <p v-else-if="!stockLoading && stockAvailable && stockComboItems.length === 0" class="text-xs text-neutral-500">
+              {{ t("stockItemEmpty") }}
+            </p>
+            <Button type="button" variant="ghost" size="sm" class="justify-start px-0" @click="startProposal">
+              {{ t("proposeNewItem") }}
+            </Button>
+          </template>
           <div
             v-if="stockFor(itemDraft)"
             :class="
@@ -2530,15 +2721,6 @@ watch(
             </div>
             <div>{{ stockLevelText(stockFor(itemDraft)) }}</div>
           </div>
-          <p
-            v-else-if="String(itemDraft.item_name || '').trim()"
-            class="text-xs text-neutral-500"
-          >
-            {{ t("stockItemNewHint") }}
-          </p>
-          <p v-else-if="!stockAvailable" class="text-xs text-amber-700">
-            {{ t("stockItemUnavailable") }}
-          </p>
           <FieldError v-if="itemDialogErrors.name">{{ itemDialogErrors.name }}</FieldError>
         </Field>
         <div class="grid gap-4 sm:grid-cols-2">
@@ -2568,6 +2750,7 @@ watch(
               :placeholder="t('selectUnit')"
               :search-placeholder="t('searchUnit')"
               :empty-text="t('noUnitResults')"
+              :disabled="Boolean(itemDraft.stock_sku) && !proposalMode"
               @update:model-value="(v) => (itemDraft.unit = v)"
             />
             <p v-if="unitLoadFailed" class="text-xs text-red-600">{{ t("unitLoadFailed") }}</p>
@@ -2626,6 +2809,32 @@ watch(
           @click="confirmItemDialog"
         >
           {{ itemDialogIndex == null ? t("addItem") : t("saveItem") }}
+        </Button>
+      </template>
+    </Dialog>
+
+    <Dialog
+      :open="Boolean(linkTarget)"
+      :title="t('linkCatalogItem')"
+      class="max-w-lg"
+      @update:open="(v) => { if (!v) linkTarget = null; }"
+    >
+      <Combobox
+        :model-value="linkSku || null"
+        :items="stockComboItems"
+        :placeholder="t('itemNamePlaceholder')"
+        :search-placeholder="t('stockItemSearch')"
+        :empty-text="t('stockItemEmpty')"
+        remote
+        @update:model-value="(v) => (linkSku = v || '')"
+        @search="(q) => loadStockItems(q)"
+      />
+      <template #actions>
+        <Button type="button" variant="outline" class="h-11 w-full" @click="linkTarget = null">
+          {{ t("cancel") }}
+        </Button>
+        <Button type="button" class="h-11 w-full" :disabled="!linkSku" @click="confirmLinkCatalog">
+          {{ t("linkCatalogItem") }}
         </Button>
       </template>
     </Dialog>
@@ -3390,6 +3599,28 @@ watch(
                                   >
                                     {{ displayLocalized(item.note) }}
                                   </div>
+                                  <div
+                                    v-if="item.catalog_status === 'proposed' || item.catalog_status === 'needs_info'"
+                                    class="mt-1 text-xs text-amber-800"
+                                  >
+                                    {{ item.catalog_status === "needs_info" ? (item.proposal?.amendReason || t("proposalPending")) : t("proposalPending") }}
+                                  </div>
+                                  <div
+                                    v-if="item.stock_sku"
+                                    class="mt-1 font-mono text-xs text-neutral-500"
+                                  >
+                                    {{ item.stock_sku }}
+                                  </div>
+                                  <Button
+                                    v-if="canFullEdit && !item.stock_sku && (item.fulfillment_type || 'inventory') === 'inventory'"
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    class="mt-2"
+                                    @click="openLinkCatalog(item)"
+                                  >
+                                    {{ t("linkCatalogItem") }}
+                                  </Button>
                                   <div
                                     v-if="item.workflow_linked"
                                     class="mt-1 text-xs tabular-nums text-neutral-500"

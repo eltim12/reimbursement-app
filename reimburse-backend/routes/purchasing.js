@@ -14,6 +14,11 @@ const {
   isWarehouseUploadPath,
   fetchWarehousePhoto,
 } = require("../utils/warehouseItems");
+const {
+  applyCatalogIdentity,
+  saveLineProposal,
+  refreshResolvedProposal,
+} = require("../services/catalogIdentity");
 const { compressAndSaveImage } = require("../utils/imageCompression");
 
 module.exports = function registerPurchasingRoutes({
@@ -105,6 +110,11 @@ module.exports = function registerPurchasingRoutes({
     fulfillment_type: row.fulfillment_type || "inventory",
     workflow_linked: Number(row.workflow_linked) === 1 ? 1 : 0,
     stock_sku: row.stock_sku || "",
+    catalog_item_id: row.catalog_item_id || "",
+    catalog_status: row.catalog_status || (row.stock_sku ? "linked" : "legacy"),
+    proposal_id: row.proposal_id || "",
+    official_name_id: row.official_name_id || "",
+    official_name_zh: row.official_name_zh || "",
   });
 
   /** Order category, or the shared item category for orders saved before it existed. */
@@ -307,6 +317,9 @@ module.exports = function registerPurchasingRoutes({
         picture,
         category,
         stock_sku,
+        proposal: raw.proposal || null,
+        proposal_id: raw.proposal_id || null,
+        fulfillment_type: raw.fulfillment_type || raw.fulfillment || "inventory",
         supplier: supplier || null,
         status: forCreate ? "pending" : status,
         received_proof_image: forCreate ? null : received_proof_image,
@@ -340,7 +353,8 @@ module.exports = function registerPurchasingRoutes({
             item_name = ?, quantity = ?, unit = ?, note = ?, picture = ?,
             category = ?, status = ?, supplier = ?,
             received_proof_image = ?, received_note = ?, received_at = ?,
-            sort_order = ?
+            sort_order = ?, catalog_item_id = ?, catalog_status = ?,
+            proposal_id = ?, official_name_id = ?, official_name_zh = ?
            WHERE id = ? AND order_id = ?`,
           [
             item.item_name,
@@ -355,6 +369,11 @@ module.exports = function registerPurchasingRoutes({
             item.received_note,
             received_at,
             item.sort_order,
+            item.catalog_item_id || null,
+            item.catalog_status || "legacy",
+            item.proposal_id || null,
+            item.official_name_id || null,
+            item.official_name_zh || null,
             item.id,
             orderId,
           ],
@@ -370,8 +389,9 @@ module.exports = function registerPurchasingRoutes({
           `INSERT INTO purchasing_order_items
             (order_id, item_name, quantity, unit, note, picture, category,
              status, supplier, received_proof_image, received_note, received_at,
-             sort_order, stock_sku)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             sort_order, stock_sku, catalog_item_id, catalog_status,
+             proposal_id, official_name_id, official_name_zh)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             orderId,
             item.item_name,
@@ -387,6 +407,11 @@ module.exports = function registerPurchasingRoutes({
             received_at,
             item.sort_order,
             item.stock_sku || null,
+            item.catalog_item_id || null,
+            item.catalog_status || "legacy",
+            item.proposal_id || null,
+            item.official_name_id || null,
+            item.official_name_zh || null,
           ],
         );
         keepIds.add(ins.insertId);
@@ -621,6 +646,28 @@ module.exports = function registerPurchasingRoutes({
       } catch (error) {
         console.error("Error listing warehouse items:", error);
         res.status(500).json({ success: false, error: "Could not load warehouse items" });
+      }
+    },
+  );
+
+  app.get(
+    "/api/purchasing/stock-items/photo",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      try {
+        const photoPath = String(req.query.path || "");
+        if (!isWarehouseUploadPath(photoPath)) {
+          return res.status(400).json({ success: false, error: "Invalid photo" });
+        }
+        const buffer = await fetchWarehousePhoto(photoPath);
+        if (!buffer) return res.status(404).end();
+        res.setHeader("Content-Type", "image/jpeg");
+        res.setHeader("Cache-Control", "private, max-age=300");
+        res.send(buffer);
+      } catch (error) {
+        console.error("Error reading warehouse photo:", error);
+        res.status(500).end();
       }
     },
   );
@@ -868,10 +915,31 @@ module.exports = function registerPurchasingRoutes({
         ) {
           return res.status(403).json({ success: false, error: "Forbidden" });
         }
-        const presented = workflow.present(
-          await workflow.decorate(db, order),
-          req.user,
-        );
+        const decorated = await workflow.decorate(db, order);
+        if (Array.isArray(decorated.items)) {
+          decorated.items = await Promise.all(
+            decorated.items.map((item) => refreshResolvedProposal(item, order.company_id)),
+          );
+          for (const item of decorated.items) {
+            if (item.catalog_status === "linked" && item.stock_sku && item.id) {
+              await db.query(
+                `UPDATE purchasing_order_items
+                 SET stock_sku = ?, catalog_item_id = ?, catalog_status = 'linked',
+                     official_name_id = ?, official_name_zh = ?
+                 WHERE id = ? AND order_id = ?`,
+                [
+                  item.stock_sku,
+                  item.catalog_item_id || null,
+                  item.official_name_id || null,
+                  item.official_name_zh || null,
+                  item.id,
+                  order.id,
+                ],
+              );
+            }
+          }
+        }
+        const presented = workflow.present(decorated, req.user);
         presented.canReview = purchaseList.canReviewPurchase(
           req.user,
           presented,
@@ -928,6 +996,13 @@ module.exports = function registerPurchasingRoutes({
             .status(400)
             .json({ success: false, error: normalized.error });
         }
+        const identified = await applyCatalogIdentity(normalized.items);
+        if (identified.error) {
+          return res
+            .status(identified.status || 400)
+            .json({ success: false, error: identified.error });
+        }
+        normalized.items = identified.items;
 
         const urgency = URGENCIES.includes(req.body.urgency)
           ? req.body.urgency
@@ -969,6 +1044,27 @@ module.exports = function registerPurchasingRoutes({
         );
 
         await upsertOrderItems(result.insertId, normalized.items);
+        const savedItems = await loadItems(result.insertId);
+        for (let i = 0; i < savedItems.length; i += 1) {
+          const line = { ...normalized.items[i], id: savedItems[i].id };
+          const saved = await saveLineProposal({
+            companyId: scope.companyId,
+            orderId: result.insertId,
+            poCode,
+            line,
+            requesterName: req.user.name || req.user.email || "Requester",
+            requesterEmail: req.user.email || null,
+          });
+          if (!saved.ok) {
+            return res.status(503).json({ success: false, error: saved.error });
+          }
+          if (saved.proposal?.id) {
+            await db.query(
+              "UPDATE purchasing_order_items SET proposal_id = ?, catalog_status = 'proposed' WHERE id = ?",
+              [saved.proposal.id, savedItems[i].id],
+            );
+          }
+        }
 
         const order = workflow.present(
           await workflow.decorate(db, await loadOrder(result.insertId)),
@@ -1110,7 +1206,41 @@ module.exports = function registerPurchasingRoutes({
               .status(400)
               .json({ success: false, error: normalized.error });
           }
+          const identified = await applyCatalogIdentity(normalized.items, {
+            existingItems: existing.items || [],
+            allowLegacy: true,
+          });
+          if (identified.error) {
+            return res
+              .status(identified.status || 400)
+              .json({ success: false, error: identified.error });
+          }
+          normalized.items = identified.items;
           await upsertOrderItems(existing.id, normalized.items);
+          const savedItems = await loadItems(existing.id);
+          for (const item of normalized.items) {
+            const savedRow = savedItems.find((row) =>
+              item.id ? Number(row.id) === Number(item.id) : row.sort_order === item.sort_order,
+            );
+            if (!savedRow) continue;
+            const saved = await saveLineProposal({
+              companyId: existing.company_id,
+              orderId: existing.id,
+              poCode: existing.po_code,
+              line: { ...item, id: savedRow.id },
+              requesterName: req.user.name || req.user.email || "Requester",
+              requesterEmail: req.user.email || null,
+            });
+            if (!saved.ok) {
+              return res.status(503).json({ success: false, error: saved.error });
+            }
+            if (saved.proposal?.id) {
+              await db.query(
+                "UPDATE purchasing_order_items SET proposal_id = ?, catalog_status = 'proposed' WHERE id = ?",
+                [saved.proposal.id, savedRow.id],
+              );
+            }
+          }
           if (lockedCategory && !CATEGORIES.includes(existing.category)) {
             await db.query(
               "UPDATE purchasing_orders SET category = ? WHERE id = ?",
@@ -1412,6 +1542,62 @@ module.exports = function registerPurchasingRoutes({
       } catch (error) {
         console.error("Error deleting purchasing:", error);
         res.status(500).json({ success: false, error: error.message });
+      }
+    },
+  );
+
+  app.post(
+    "/api/purchasing/:id/items/:itemId/link-catalog",
+    authenticateToken,
+    requireCompanyUser,
+    async (req, res) => {
+      try {
+        if (denyIfStakeholder(req, res)) return;
+        const order = await loadOrder(req.params.id);
+        if (!order) {
+          return res.status(404).json({ success: false, error: "Purchase order not found" });
+        }
+        if (!isSuperadmin(req.user) && order.company_id !== req.user.company_id) {
+          return res.status(403).json({ success: false, error: "Forbidden" });
+        }
+        if (!canFullEditPurchasing(req.user) && !canDecidePurchase(req.user)) {
+          return res.status(403).json({ success: false, error: "Forbidden" });
+        }
+        const line = (order.items || []).find((item) => Number(item.id) === Number(req.params.itemId));
+        if (!line) {
+          return res.status(404).json({ success: false, error: "Item not found" });
+        }
+        const identified = await applyCatalogIdentity(
+          [{ ...line, stock_sku: String(req.body?.stock_sku || "").trim() }],
+          { existingItems: [line], allowLegacy: false },
+        );
+        if (identified.error) {
+          return res.status(identified.status || 400).json({ success: false, error: identified.error });
+        }
+        const linked = identified.items[0];
+        await db.query(
+          `UPDATE purchasing_order_items
+           SET stock_sku = ?, catalog_item_id = ?, catalog_status = 'linked',
+               official_name_id = ?, official_name_zh = ?, unit = ?
+           WHERE id = ? AND order_id = ?`,
+          [
+            linked.stock_sku,
+            linked.catalog_item_id,
+            linked.official_name_id,
+            linked.official_name_zh,
+            linked.unit,
+            line.id,
+            order.id,
+          ],
+        );
+        const presented = workflow.present(
+          await workflow.decorate(db, await loadOrder(order.id)),
+          req.user,
+        );
+        res.json({ success: true, order: presented });
+      } catch (error) {
+        console.error("Error linking catalog item:", error);
+        res.status(500).json({ success: false, error: "Could not link the warehouse item" });
       }
     },
   );

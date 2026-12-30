@@ -44,6 +44,7 @@ const emit = defineEmits(["update:modelValue", "search"]);
 
 const open = ref(false);
 const query = ref("");
+const highlight = ref(0);
 const rootEl = ref(null);
 const searchEl = ref(null);
 const panelStyle = ref({});
@@ -108,6 +109,7 @@ const setOpen = async (value) => {
   open.value = value;
   if (value) {
     query.value = "";
+    highlight.value = 0;
     updatePosition();
     if (props.remote) emit("search", "");
     await nextTick();
@@ -137,9 +139,29 @@ const onDocClick = (e) => {
   open.value = false;
 };
 
+const onSearchKeydown = (e) => {
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    highlight.value = Math.min(highlight.value + 1, Math.max(visibleItems.value.length - 1, 0));
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    highlight.value = Math.max(highlight.value - 1, 0);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const item = visibleItems.value[highlight.value];
+    if (item && !item.created) selectItem(item.value);
+  } else if (e.key === "Escape") {
+    open.value = false;
+  }
+};
+
 const onKeydown = (e) => {
   if (e.key === "Escape") open.value = false;
 };
+
+watch(visibleItems, () => {
+  highlight.value = 0;
+});
 
 const onScroll = () => {
   if (open.value) updatePosition();
@@ -221,15 +243,17 @@ onUnmounted(() => {
             type="text"
             class="h-10 w-full rounded-md border border-neutral-200 bg-white pr-3 pl-9 text-base outline-none focus:ring-2 focus:ring-neutral-400"
             :placeholder="searchPlaceholder"
-            @keydown.stop
+            @keydown.stop="onSearchKeydown"
           />
         </div>
-        <div class="max-h-56 overflow-y-auto p-1">
+        <div class="max-h-72 overflow-y-auto p-1">
           <button
-            v-for="item in visibleItems"
+            v-for="(item, index) in visibleItems"
             :key="`${item.created ? 'new:' : ''}${item.value}`"
             type="button"
             class="flex w-full items-start gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-neutral-100"
+            :class="index === highlight ? 'bg-neutral-100' : ''"
+            @mouseenter="highlight = index"
             @click="selectItem(item.value)"
           >
             <Check
@@ -238,18 +262,30 @@ onUnmounted(() => {
                 modelValue === item.value ? 'opacity-100' : 'opacity-0'
               "
             />
+            <img
+              v-if="item.image"
+              :src="item.image"
+              alt=""
+              class="mt-0.5 size-10 shrink-0 rounded-md border border-neutral-200 object-cover"
+            />
             <span class="min-w-0 flex-1 leading-snug">
-              {{ item.label }}
+              <span class="font-medium">{{ item.label }}</span>
               <span
-                v-if="item.sku || item.stockText || item.description"
+                v-if="item.model"
+                class="mt-0.5 block text-xs font-medium text-neutral-800"
+              >
+                {{ item.model }}
+              </span>
+              <span
+                v-if="item.sku || item.stockText || item.description || item.unit"
                 class="mt-0.5 block text-xs text-neutral-500"
               >
-                <template v-if="item.sku || item.stockText">
-                  <span v-if="item.sku" class="font-mono">{{ item.sku }}</span>
-                  <template v-if="item.sku && item.stockText"> · </template>
-                  <span v-if="item.stockText" class="tabular-nums">{{ item.stockText }}</span>
-                </template>
-                <template v-else>{{ item.description }}</template>
+                <span v-if="item.sku" class="font-mono">{{ item.sku }}</span>
+                <template v-if="item.sku && (item.unit || item.stockText)"> · </template>
+                <span v-if="item.unit">{{ item.unit }}</span>
+                <template v-if="item.unit && item.stockText"> · </template>
+                <span v-if="item.stockText" class="tabular-nums">{{ item.stockText }}</span>
+                <template v-if="!item.sku && item.description">{{ item.description }}</template>
               </span>
             </span>
           </button>

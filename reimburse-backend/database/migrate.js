@@ -606,6 +606,11 @@ async function migrate(existingDb = null) {
       ["cancel_reason", "VARCHAR(500) NULL"],
       ["workflow_linked", "TINYINT NOT NULL DEFAULT 0"],
       ["destination_site", "VARCHAR(160) NULL"],
+      ["catalog_item_id", "VARCHAR(80) NULL"],
+      ["catalog_status", "VARCHAR(20) NOT NULL DEFAULT 'legacy'"],
+      ["proposal_id", "VARCHAR(80) NULL"],
+      ["official_name_id", "VARCHAR(255) NULL"],
+      ["official_name_zh", "VARCHAR(255) NULL"],
     ];
     for (const [name, definition] of itemColumns) {
       if (!(await columnExists(db, "purchasing_order_items", name))) {

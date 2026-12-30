@@ -394,6 +394,21 @@ export default {
     return response.data;
   },
 
+  async fetchPurchasingStockPhoto(photoPath) {
+    const response = await api.get("/purchasing/stock-items/photo", {
+      params: { path: photoPath },
+      responseType: "blob",
+    });
+    return response.data;
+  },
+
+  async linkPurchaseCatalogItem(orderId, itemId, stockSku) {
+    const response = await api.post(`/purchasing/${orderId}/items/${itemId}/link-catalog`, {
+      stock_sku: stockSku,
+    });
+    return response.data;
+  },
+
   async getPurchasingOrder(id) {
     const response = await api.get(`/purchasing/${id}`);
     return response.data;

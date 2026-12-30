@@ -44,13 +44,44 @@ async function listWarehouseUnits() {
   }
 }
 
-async function searchWarehouseCatalog(search = "") {
+async function lookupWarehouseItemBySku(sku) {
+  const wanted = String(sku || "").trim();
+  if (!wanted) return { ok: false, item: null };
+  const catalog = await searchWarehouseCatalog("", { sku: wanted, limit: 1 });
+  if (!catalog.ok) return { ok: false, item: null };
+  const item = catalog.items.find((row) => row.sku === wanted) || null;
+  return { ok: true, item };
+}
+
+async function warehouseProposalRequest(path, { method = "GET", body } = {}) {
+  const secret = warehouseSecret();
+  if (!secret) return { ok: false, proposal: null };
+  try {
+    const response = await fetch(`${warehouseBase()}${path}`, {
+      method,
+      headers: {
+        "x-platform-internal-secret": secret,
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) return { ok: false, proposal: null };
+    const proposal = await response.json();
+    return { ok: true, proposal };
+  } catch {
+    return { ok: false, proposal: null };
+  }
+}
+
+async function searchWarehouseCatalog(search = "", options = {}) {
   const secret = warehouseSecret();
   if (!secret) return { ok: false, items: [] };
   try {
     const params = new URLSearchParams();
     if (String(search || "").trim()) params.set("search", String(search).trim());
-    params.set("limit", "40");
+    if (options.sku) params.set("sku", String(options.sku).trim());
+    params.set("limit", String(options.limit || 40));
     const response = await fetch(`${warehouseBase()}/api/internal/items-catalog?${params}`, {
       headers: { "x-platform-internal-secret": secret },
       signal: AbortSignal.timeout(6000),
@@ -70,6 +101,7 @@ async function searchWarehouseCatalog(search = "") {
         photo_url: row.photoUrl || null,
         brand: row.brand || "",
         unit: row.unit?.name || "",
+        unit_id: row.unit?.id || "",
         unit_zh: row.unit?.nameZh || "",
         stock: Number(row.stock) || 0,
         min_stock: Number(row.minStock) || 0,
@@ -103,6 +135,8 @@ async function fetchWarehousePhoto(photoPath) {
 module.exports = {
   stockLevel,
   searchWarehouseCatalog,
+  lookupWarehouseItemBySku,
+  warehouseProposalRequest,
   listWarehouseUnits,
   isWarehouseUploadPath,
   fetchWarehousePhoto,
