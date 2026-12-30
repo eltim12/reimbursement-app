@@ -46,21 +46,37 @@ async function refreshSession() {
   return token;
 }
 
+async function refreshStoredUser() {
+  const response = await api.get("/users/me");
+  const nextUser = response.data?.user;
+  if (!nextUser) return false;
+  let stored = {};
+  try {
+    stored = JSON.parse(localStorage.getItem("user") || "{}");
+  } catch {
+    stored = {};
+  }
+  localStorage.setItem("user", JSON.stringify({ ...stored, ...nextUser }));
+  return true;
+}
+
 export async function ensureSession() {
   hydrateSessionFromCookies();
   const token = getAccessToken();
   const refreshToken = getRefreshToken();
   if (!token && !refreshToken) return false;
-  if (token && !accessTokenNeedsRefresh(token)) return true;
-  if (!refreshToken) return !!token;
   try {
-    if (!refreshPromise) {
-      refreshPromise = refreshSession().finally(() => {
-        refreshPromise = null;
-      });
+    if (!(token && !accessTokenNeedsRefresh(token))) {
+      if (!refreshToken) return !!token;
+      if (!refreshPromise) {
+        refreshPromise = refreshSession().finally(() => {
+          refreshPromise = null;
+        });
+      }
+      const next = await refreshPromise;
+      if (!next) return false;
     }
-    const next = await refreshPromise;
-    return !!next;
+    return await refreshStoredUser();
   } catch {
     return false;
   }
@@ -82,6 +98,18 @@ api.interceptors.response.use(
     const status = err.response?.status;
     const url = String(original?.url || "");
     const isAuthRoute = /\/auth\/(login|refresh|logout)/.test(url);
+
+    const grantDenied =
+      status === 403 &&
+      /not granted|not enabled/i.test(String(err.response?.data?.error || ""));
+    if (grantDenied) {
+      clearSession();
+      if (!location.pathname.startsWith("/sso")) {
+        const { redirectToPortalLogin } = await import("../utils/portal.js");
+        redirectToPortalLogin();
+      }
+      return Promise.reject(err);
+    }
 
     if (status !== 401 || !original || original._retry || isAuthRoute) {
       return Promise.reject(err);

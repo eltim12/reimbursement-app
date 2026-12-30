@@ -25,6 +25,7 @@ const {
   linkFinanceUserFromExchange,
   createMysqlLinkStore,
 } = require("./platform-link");
+const { overlayLivePlatformClaims } = require("./platform-live");
 
 dotenv.config();
 
@@ -256,7 +257,12 @@ const authenticateToken = (req, res, next) => {
       const platformDecoded = await tryPlatform();
       if (platformDecoded) {
         try {
-          req.user = await resolveFinanceUserFromPlatform(platformDecoded);
+          const liveDecoded = await overlayLivePlatformClaims(
+            token,
+            platformDecoded,
+            PLATFORM_API_URL,
+          );
+          req.user = await resolveFinanceUserFromPlatform(liveDecoded);
           return next();
         } catch (e) {
           return res
@@ -473,6 +479,45 @@ require("./routes/suppliers")({
 // Health check
 app.get("/api/health", (req, res) => {
   res.json({ status: "ok", message: "Reimbursement API is running" });
+});
+
+app.post("/api/internal/sync-role", async (req, res) => {
+  const expected = process.env.PLATFORM_INTERNAL_SECRET || "";
+  const got = req.headers["x-platform-internal-secret"] || "";
+  if (!expected || got !== expected) {
+    return res.status(401).json({ success: false, error: "Unauthorized" });
+  }
+  const email = String(req.body?.email || "")
+    .trim()
+    .toLowerCase();
+  const role = String(req.body?.role || "");
+  if (!email || !ALLOWED_ROLES.includes(role)) {
+    return res
+      .status(400)
+      .json({ success: false, error: "email and role are required" });
+  }
+  try {
+    const [users] = await db.query(
+      "SELECT id, email, role FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1",
+      [email],
+    );
+    if (!users.length) {
+      return res.status(404).json({ success: false, error: "User not found" });
+    }
+    if (users[0].role !== role) {
+      await db.query("UPDATE users SET role = ? WHERE id = ?", [
+        role,
+        users[0].id,
+      ]);
+    }
+    return res.json({
+      success: true,
+      data: { email: users[0].email, role },
+    });
+  } catch (error) {
+    console.error("Finance role sync failed:", error.message);
+    return res.status(500).json({ success: false, error: "Sync failed" });
+  }
 });
 
 // Auth Routes — public employee signup disabled (management creates users)
@@ -707,7 +752,12 @@ app.post("/api/auth/refresh", async (req, res) => {
         .json({ success: false, error: "Invalid refresh token" });
     }
     try {
-      await resolveFinanceUserFromPlatform(decoded);
+      const liveDecoded = await overlayLivePlatformClaims(
+        data.accessToken,
+        decoded,
+        PLATFORM_API_URL,
+      );
+      await resolveFinanceUserFromPlatform(liveDecoded);
     } catch (grantErr) {
       return res.status(grantErr.status || 403).json({
         success: false,
