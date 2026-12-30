@@ -1212,8 +1212,8 @@ const pickStockItem = async (item, sku) => {
   item.proposal = null;
   item.proposal_id = "";
   item.item_name = warehouseBilingualName(found.name_id, found.name_zh);
-  item.unit = resolveWarehouseUnit(found.unit, warehouseUnits.value)?.id
-    || resolveWarehouseUnit(found.unit_zh, warehouseUnits.value)?.id
+  item.unit = resolveWarehouseUnit(found.unit, warehouseUnits.value)?.name
+    || resolveWarehouseUnit(found.unit_zh, warehouseUnits.value)?.name
     || item.unit;
   const spec = bilingualPair(found.description, found.description_zh);
   if (spec) item.note = spec;
@@ -2050,7 +2050,7 @@ const save = async () => {
         id: item.id || undefined,
         item_name,
         quantity: Number(item.quantity),
-        unit: resolveWarehouseUnit(item.unit, warehouseUnits.value)?.id || item.unit || "pcs",
+        unit: resolveWarehouseUnit(item.unit, warehouseUnits.value)?.name || item.unit || "pcs",
         note,
         picture,
         stock_sku: item.stock_sku || "",

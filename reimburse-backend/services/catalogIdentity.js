@@ -64,7 +64,7 @@ async function applyCatalogIdentity(items, { existingItems = [], allowLegacy = f
       item.stock_sku = found.item.sku;
       item.catalog_item_id = found.item.id;
       item.item_name = officialName(found.item);
-      item.unit = found.item.unit_id || found.item.unit || item.unit;
+      item.unit = found.item.unit || item.unit;
       item.official_name_id = found.item.name_id;
       item.official_name_zh = found.item.name_zh;
       item.catalog_status = "linked";
